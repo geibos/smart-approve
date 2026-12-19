@@ -1,17 +1,26 @@
+import { resolveBindings } from "./bindings";
 import { classifyOperation } from "./catalog";
 import { walkOperations, type Dependency } from "./dependencies";
-import type { Effect, Family, Operation } from "./model";
+import { readGroups } from "./groups";
+import type { Classification, Effect, Family, Operation } from "./model";
+import { inspectWorkspace, type Workspace, type WorkspaceIndex } from "./workspace";
 import { parseOperations } from "./tree";
 
 type Shape = "read" | "context" | "mutation" | "restricted" | "unresolved";
 type Reason = NonNullable<Operation["issue"]> | "stdin" | "flow" | "remote" | "origin" | "path" | "review" | "redirect";
 type Counts<K extends string> = Partial<Record<K, number>>;
+type Location = "initial" | "changed" | "directoryUnknown" | "mapped" | "conflict" | "repositoryUnknown"
+  | "listed" | "unlisted" | "targetUnknown";
 
 /** Only bounded vocabulary and counts may cross the logging boundary. */
 export interface Summary {
   readonly shape: Shape;
   readonly commands: number;
   readonly pipelines: number;
+  readonly resolvedWords: number;
+  readonly groups: number;
+  readonly groupedReads: number;
+  readonly locations: Counts<Location>;
   readonly effects: Counts<Effect>;
   readonly families: Counts<Family>;
   readonly reasons: Counts<Reason>;
@@ -23,7 +32,16 @@ function increment<K extends string>(counts: Counts<K>, key: K): void {
 }
 
 /** Structural classification only. Even a read shape says nothing about authority or intent. */
-export function summarize(source: string): Summary {
+export function summarize(source: string, workspace?: Workspace | WorkspaceIndex): Summary {
+  return summarizeTree(parseOperations(source), workspace);
+}
+
+export function summarizeTree(raw: Operation, workspace?: Workspace | WorkspaceIndex): Summary {
+  const root = resolveBindings(raw);
+  const facts = inspectWorkspace(root, workspace ?? { cwd: "" });
+  const locations: Counts<Location> = {};
+  const classified = new Map<Operation, Classification>();
+  let resolvedWords = 0;
   const effects: Counts<Effect> = {};
   const families: Counts<Family> = {};
   const reasons: Counts<Reason> = {};
@@ -32,6 +50,11 @@ export function summarize(source: string): Summary {
   let incomplete = false;
 
   function visit(node: Operation, piped: boolean): void {
+    resolvedWords += node.resolvedWords ?? 0;
+    const fact = facts.get(node);
+    if (fact?.directory) increment(locations, fact.directory === "unknown" ? "directoryUnknown" : fact.directory);
+    if (fact?.target) increment(locations, fact.target === "unknown" ? "targetUnknown" : fact.target);
+    if (fact?.repository) increment(locations, fact.repository === "unknown" ? "repositoryUnknown" : fact.repository);
     if (node.issue) {
       increment(reasons, node.issue);
       incomplete = true;
@@ -69,7 +92,9 @@ export function summarize(source: string): Summary {
         break;
       case "command": {
         commands++;
-        const { effect, family, restricted, context } = classifyOperation(node);
+        const info = classifyOperation(node);
+        classified.set(node, info);
+        const { effect, family, restricted, context } = info;
         increment(effects, effect);
         increment(families, family);
         if (restricted) increment(reasons, "review");
@@ -86,11 +111,14 @@ export function summarize(source: string): Summary {
     }
   }
 
-  walkOperations(parseOperations(source), visit, kind => increment(dependencies, kind));
+  walkOperations(root, visit, kind => increment(dependencies, kind));
+  const groups = readGroups(root, node => classified.get(node)!);
+  const groupedReads = groups.reduce((n, group) => n + group.length, 0);
   const shape: Shape = incomplete || !commands || effects.unknown ? "unresolved"
     : effects.write || effects.state || effects.destructive ? "mutation"
     : effects.execute || effects.privilege || reasons.review ? "restricted"
     : effects.network || reasons.stdin || reasons.flow || reasons.path || families.kubernetes || families.docker || families.journal || families.git
       ? "context" : "read";
-  return { shape, commands, pipelines, effects, families, reasons, dependencies };
+  return { shape, commands, pipelines, effects, families, reasons, dependencies,
+    resolvedWords, locations, groups: groups.length, groupedReads };
 }
