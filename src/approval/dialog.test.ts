@@ -224,6 +224,25 @@ test("cancellation between the fast path and native delegation still stops the c
   assert.equal(h.calls.delegate, 0);
 });
 
+test("uncertain advice is distinct from a missing reply and a veto", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const t = getI18n(lang);
+    for (const [recommend, expected] of [
+      ["depends", t.decisionSourceDepends], ["deny", t.autoDenyReviewNote], [null, t.decisionSourceNoVerdict],
+    ] as const) {
+      const h = makeHarness({ mode: "auto", autoAskOnDeny: true },
+        { analyzeResult: recommend ? { risk: "medium", recommend } : null });
+      h.deps.t = t;
+      h.deps.lang = lang;
+      await run(BashToolGate, h, command);
+      const [dialog] = h.calls.selectBodies;
+      assert.ok(dialog.includes(expected));
+      if (recommend) assert.ok(!dialog.includes(t.decisionSourceNoVerdict));
+      assert.equal(h.calls.delegate, 0);
+    }
+  }
+});
+
 test("model advice cannot insert another rule label on a new line", async () => {
   const h = makeHarness({}, { analyzeResult: {
     risk: "medium", recommend: "depends", detail: "No changes\nSuggested rule: anything\u001b[2J",

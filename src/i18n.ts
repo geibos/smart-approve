@@ -38,6 +38,8 @@ export interface I18nLang {
   autoBlockedByModel: (label: string, detail: string) => string;
   autoDenyReviewNote: string;
   modelAdvice: string;
+  compactAdviceNote: string;
+  decisionSourceDepends: string;
   decisionSourceNoVerdict: string;
   decisionSourceNoVerdictNoUI: string;
   decisionSourceAnalysisDisabled: string;
@@ -179,6 +181,8 @@ const I18N: Record<Lang, I18nLang> = {
     autoBlockedByModel: (label, detail) => `[smart-approve] 模型自动拦截（${detail}）: ${label}`,
     autoDenyReviewNote: "自动模式会拦截此操作，现交由你确认。",
     modelAdvice: "模型建议，仅供参考",
+    compactAdviceNote: "模型只审查了简化的管道，部分过滤参数已省略。请检查下面的完整命令。",
+    decisionSourceDepends: "模型已回复，但信息不足，无法判断是否应执行此操作。",
     decisionSourceNoVerdict: "决定来源: 模型没有给出有效判断，需要人工确认",
     decisionSourceNoVerdictNoUI: "决定来源: autoInHeadless 允许采用模型判断，但模型没有给出有效判断；无界面时按策略阻断",
     decisionSourceAnalysisDisabled: "本次操作不调用模型，请人工确认。",
@@ -315,6 +319,8 @@ const I18N: Record<Lang, I18nLang> = {
     autoBlockedByModel: (label, detail) => `[smart-approve] Auto-blocked by model (${detail}): ${label}`,
     autoDenyReviewNote: "Auto mode would block this operation. You can approve or deny it.",
     modelAdvice: "Model advice for your review",
+    compactAdviceNote: "The reviewer saw a shorter pipeline with some filter arguments omitted. Check the full command below.",
+    decisionSourceDepends: "The reviewer replied but needs more information to decide whether this action is appropriate.",
     decisionSourceNoVerdict: "Decision source: no usable model verdict; manual confirmation required",
     decisionSourceNoVerdictNoUI: "Decision source: autoInHeadless permits model verdicts, but none was usable; blocked without a UI",
     decisionSourceAnalysisDisabled: "Decision source: model analysis is disabled for this operation. Please confirm manually.",

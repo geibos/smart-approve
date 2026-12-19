@@ -33,8 +33,9 @@ export function formatReviewBody(
   lines.push(`${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`, "");
 
   if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
-  else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
-  else if (!request.manualReview) lines.push(t.modelAdvice);
+  else if (!options.hasVerdict) {
+    lines.push(analysis?.recommend?.trim().toLowerCase() === "depends" ? t.decisionSourceDepends : t.decisionSourceNoVerdict);
+  } else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis) {
     for (const key of ["risk", "recommend", "summary", "detail"] as const) {
       const value = analysis[key];
