@@ -149,7 +149,11 @@ export function classifyCommand(argv: readonly string[]): Classification {
  * the verb's position without establishing which repository will be accessed. */
 export function classifyOperation(node: Operation): Classification {
   if (node.assignment) return { family: "local", effect: "state" };
-  if (node.argv) return classifyCommand(node.argv);
+  if (node.argv) {
+    const result = classifyCommand(node.argv);
+    if (!node.resolvedWords || result.effect !== "unknown") return result;
+    // A resolved operand outside the literal grammar must not erase a known hazard.
+  }
   const words = node.partialArgv;
   if (!words?.[0]) return { effect: "unknown", family: "other" };
   const hole = words.indexOf(undefined);

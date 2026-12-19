@@ -16,6 +16,12 @@ export interface Operation {
   readonly substitutions?: number;
   /** A standalone assignment affects later commands; an environment prefix does not. */
   readonly assignment?: true;
+  /** Evidence local to a shell body. Neither names nor values belong in reports. */
+  readonly scalar?: { readonly name: string; readonly value: string };
+  readonly scalarRefs?: readonly { readonly index: number; readonly name: string }[];
+  /** Derived argv retains the original holes, positions and uncertainty. */
+  readonly resolvedWords?: number;
+  readonly subshell?: true;
   readonly redirects?: readonly { readonly operator: string; readonly target?: string }[];
   readonly issue?: "syntax" | "limit" | "dynamic" | "control" | "target" | "unsupported";
 }

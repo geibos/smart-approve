@@ -1,4 +1,4 @@
-import { forEachChild, parse, type AndOr, type CompoundList, type ParsedScript, type PipelineNode, type SyntaxNode, type Word } from "unbash";
+import { forEachChild, parse, type AndOr, type Assignment, type CompoundList, type ParsedScript, type PipelineNode, type SyntaxNode, type Word } from "unbash";
 import type { Operation } from "./model";
 
 type Node = ParsedScript | CompoundList | AndOr | PipelineNode;
@@ -24,13 +24,42 @@ function literal(word: Word): string | undefined {
   return word.value;
 }
 
-function quotedHole(word: Word): boolean {
-  if (word.parts?.length !== 1) return false;
+// These names can be synthesized by the shell, change its behavior or redirect
+// repository discovery. An ordinary assignment is not evidence for any of them.
+const special: Record<string, true> = {
+  _: true, CDPATH: true, COLUMNS: true, COPROC: true, DIRSTACK: true, ENV: true, EUID: true, FCEDIT: true,
+  FIGNORE: true, FUNCNAME: true, FUNCNEST: true, GLOBIGNORE: true, GROUPS: true, HOME: true, HOSTFILE: true,
+  HOSTNAME: true, HOSTTYPE: true, IFS: true, IGNOREEOF: true, INPUTRC: true, LANG: true, LANGUAGE: true,
+  LINENO: true, LINES: true, LOGNAME: true, MACHTYPE: true, MAPFILE: true, OLDPWD: true, OPTARG: true,
+  OPTERR: true, OPTIND: true, OSTYPE: true, PATH: true, PIPESTATUS: true, POSIXLY_CORRECT: true, PPID: true,
+  PROMPT_COMMAND: true, PS0: true, PS1: true, PS2: true, PS3: true, PS4: true, PWD: true, RANDOM: true,
+  REPLY: true, SECONDS: true, SHELL: true, SHELLOPTS: true, SHLVL: true, SRANDOM: true, TERM: true,
+  TIMEFORMAT: true, TMOUT: true, TMPDIR: true, TZ: true, UID: true, USER: true, ZDOTDIR: true,
+  argv: true, path: true, pipestatus: true, status: true,
+};
+
+function scalarLiteral(part: Assignment): Operation["scalar"] {
+  const { name, value } = part;
+  if (part.append || part.index || value.type !== "Word" || value.text.length > 1024) return;
+  if (!/^[A-Za-z_]\w{0,63}$/.test(name) || Object.hasOwn(special, name) ||
+      /^(?:BASH|COMP_|EPOCH|GIT_|HIST|LC_|LD_|MAIL|READLINE_|ZSH)/.test(name)) return;
+  // Unquoted tilde also expands after ':' in assignment values. Avoid ANSI-C
+  // decoding here: a decoded NUL need not reach the command as part of a word.
+  if (value.parts) {
+    if (value.parts.some(p => p.type === "AnsiCQuoted" || (p.type === "Literal" && p.text.includes("~")))) return;
+  } else if (value.text.includes("~")) return;
+  const data = literal(value);
+  if (data !== undefined) return { name, value: data };
+}
+
+// A reference names one scalar; true marks a quoted substitution with no known value.
+function quotedHole(word: Word): string | true | undefined {
+  if (word.parts?.length !== 1) return;
   const quote = word.parts[0];
-  if (quote.type !== "DoubleQuoted" || quote.parts.length !== 1) return false;
-  // Only a single scalar parameter or command substitution, never "$@" or arrays.
-  return /^"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"$/.test(word.text)
-    || (word.text.startsWith('"$(') && !word.text.startsWith('"$((') && word.text.endsWith(')"'));
+  if (quote.type !== "DoubleQuoted" || quote.parts.length !== 1) return;
+  const scalar = /^"\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})"$/.exec(word.text);
+  if (scalar) return scalar[1] ?? scalar[2];
+  if (word.text.startsWith('"$(') && !word.text.startsWith('"$((') && word.text.endsWith(')"')) return true;
 }
 
 function sshPayload(words: readonly (string | undefined)[], args: readonly SyntaxNode[]): { body?: string; issue?: Issue } {
@@ -73,6 +102,11 @@ function sshPayload(words: readonly (string | undefined)[], args: readonly Synta
   if (destination === undefined) return { issue: "target", body: body?.startsWith("-") ? undefined : body };
   if (words.length !== i + 2 || body === "" || body?.startsWith("-")) return { issue: "unsupported" };
   return body === undefined ? { issue: "dynamic" } : { body };
+}
+
+/** Check the transport grammar after filling a destination, without parsing another body. */
+export function hasSshPayload(words: readonly string[]): boolean {
+  return sshPayload(words, []).body !== undefined;
 }
 
 /** This is syntax only: even a literal SSH destination says nothing about trust or shell dialect. */
@@ -151,23 +185,37 @@ export function parseOperations(source: string): Operation {
       return { operator, target };
     }) : undefined;
     const span = { start, end, redirects: redirects?.length ? redirects : undefined };
-    if (node.type !== "Command") return { kind: "compound", ...span, children, substitutions, issue: issue ?? "control" };
-    if (!node.name) {
-      const assignment = node.prefix.some(part => part.type === "Assignment") ? true : undefined;
-      return { kind: "command", ...span, children, substitutions, assignment, issue: issue ?? "unsupported" };
+    if (node.type !== "Command") {
+      const command = node.type === "Redirected" ? node.command : node;
+      const subshell = command.type === "Subshell" ? true : undefined;
+      return { kind: "compound", ...span, children, substitutions, subshell, issue: issue ?? "control" };
     }
-    if (node.prefix.some(part => part.type === "Assignment")) issue ??= "unsupported";
+    const assignment = node.prefix.some(part => part.type === "Assignment") ? true : undefined;
+    if (!node.name) {
+      const first = node.prefix[0];
+      const scalar = node.prefix.length === 1 && first.type === "Assignment" && !span.redirects && !children.length
+        ? scalarLiteral(first) : undefined;
+      return { kind: "command", ...span, children, substitutions, assignment, scalar, issue: issue ?? "unsupported" };
+    }
+    if (assignment) issue ??= "unsupported";
 
     const words: (string | undefined)[] = [];
     let quotedHoles: number[] | undefined;
+    let scalarRefs: { index: number; name: string }[] | undefined;
     function append(word: SyntaxNode): void {
       const value = word.type === "Word" ? literal(word) : undefined;
-      if (value === undefined && word.type === "Word" && quotedHole(word)) (quotedHoles ??= []).push(words.length);
+      if (value === undefined && word.type === "Word") {
+        const hole = quotedHole(word);
+        if (hole) (quotedHoles ??= []).push(words.length);
+        if (!assignment && typeof hole === "string" && hole.length <= 64) {
+          (scalarRefs ??= []).push({ index: words.length, name: hole });
+        }
+      }
       words.push(value);
     }
     append(node.name);
     for (const arg of node.args) append(arg);
-    const args = words.every((word): word is string => word !== undefined) ? { argv: words } : { partialArgv: words, quotedHoles };
+    const args = words.every((word): word is string => word !== undefined) ? { argv: words } : { partialArgv: words, quotedHoles, scalarRefs };
     if (words[0] !== "ssh") {
       if (!args.argv) issue ??= "dynamic";
       return { kind: "command", ...span, ...args, children, substitutions, issue };
