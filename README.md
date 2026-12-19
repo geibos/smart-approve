@@ -37,6 +37,8 @@ In OMP, Bash's native schema carries `async`, `pty`, `name`, and `ready`; Smart 
 
 ## How it works
 
+See [Architecture](ARCHITECTURE.md) for the host integration, decision flow and an example of compound rule coverage.
+
 1. The tool gate checks the effective input. Unflagged calls pass through. Eligible operations can reuse an explicit human grant, including for critical operations.
 2. For a new critical operation, only a person can approve it. A headless session blocks it before calling the model.
 3. For other flagged operations, the shared approval flow applies the mode and UI rules below. Missing evidence or a failed model call cannot produce a new automatic approval.
@@ -68,6 +70,7 @@ Use the host's command menu for argument completion. Mode, model and analysis ch
 /smart-approve off --persist # also disable review by default (interactive confirmation required)
 /smart-approve on --persist  # also enable review by default
 /smart-approve status        # inspect the active profile and coverage
+/smart-approve diagnostics   # Bash review counters and the last five outcomes for this session
 /smart-approve rules         # session, current project and global rules with usage
 /smart-approve suggestions   # review recurring activities for this project and model
 /smart-approve promote r1    # save a session rule for a project or all projects
@@ -231,6 +234,18 @@ Rules are local to the session, working directory and configured model selector.
 Matching intent is a model judgment, not a sandbox. Review the suggested scope carefully. Switching, branching, clearing or ending a session discards its session rules, not rules you explicitly saved for a project or globally.
 
 This option needs a public session ID, decision memory, a chat reviewer and a UI with selection. Hosts without an editor can accept a suggested rule but cannot edit or write one. For SSH, use a literal destination rather than `"$HOST"`. A single-quoted remote command list such as `ssh admin@server01 'docker ps && docker logs nginx | tail -20'` or a quoted heredoc sent to `'bash -se'` can qualify when every remote command is static. Unresolved working directories, ambiguous launchers, multiple SSH destinations and incomplete parses do not qualify. Mandatory reviews, Eval, named services, service input, direct file operations and headless calls cannot use these rules. Ordinary exact grants are unchanged.
+
+#### Why did I get another prompt?
+
+Run `/smart-approve diagnostics` in the same session. `reviewed` counts completed Bash reviews, not all shell commands. `candidates` counts reviews with at least one selected rule. `created` and `duplicate` distinguish new rules from repeat saves. `reused` counts calls authorized by a semantic match; `exact` counts exact grants separately. A save is not a reuse attempt. Switching or ending the session clears the summary.
+
+The active profile's `logs/smart-approve.log` has one `bash: review` JSON record per completed Bash review. Use `run` (random per session lifetime) and `seq` (start order) to distinguish concurrent calls. The record contains no command, path, hostname, prompt, rule text, original session ID or raw reply.
+
+- `eligibility` and `exclusion` explain why a call could not use a rule. `form`, `nodes` and `operators` describe the command without its arguments. A recognized log range or timeout is a diagnostic label, not permission.
+- `durable` tells you whether persistent rules were loaded. `available` counts rules in the current session and applicable stores. `compatible` counts those remaining after reviewer and directory checks. `candidates` counts selected rules, including grouped alternatives. `selection=budget` means none fit; `omitted` also records partial truncation.
+- `reviewer` and `sent` distinguish candidates selected locally from rules passed to a chat request. Native classifiers never receive rules.
+- `workflow` indicates a candidate for the whole command. `gaps` lists positions without independent step candidates; a workflow rule can still cover them. `missing` lists steps not covered by the returned IDs. Both start at 1. `coverage=effects` means the reviewer did not confirm the combined effect.
+- Check `risk`, `recommend`, `decision` and `issue` for a veto, `depends`, timeout or malformed response. `prompt` explains the manual review. `result` records authorization, not whether the subsequent command succeeded.
 
 #### Automatic rule grouping
 
