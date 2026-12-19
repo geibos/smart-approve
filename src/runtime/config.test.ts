@@ -38,6 +38,20 @@ test("shadow analysis requires explicit opt-in and never changes invalid-config 
   assert.equal(invalid.config.rememberDecisions, true);
 });
 
+test("workspace hints and compact advice require individual opt-ins", t => {
+  const load = profile(t);
+  const hints = { targets: ["host.invalid"] };
+  const disabled = load(JSON.stringify({ shadowWorkspace: hints, compactAdvice: "true" })).config;
+  assert.equal(disabled.shadowWorkspace, undefined);
+  assert.ok(!disabled.compactAdvice);
+  const enabled = load(JSON.stringify({ shadowAnalysis: true, shadowWorkspace: hints, compactAdvice: true })).config;
+  assert.equal(enabled.compactAdvice, true);
+  assert.deepEqual(enabled.shadowWorkspace, hints);
+  const broken = load('{"shadowAnalysis":true,"shadowWorkspace":{"repositories":[null]}}');
+  assert.equal(broken.config.shadowWorkspace, undefined);
+  assert.equal(broken.config.rememberDecisions, true);
+});
+
 test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {
   const load = profile(t);
   const store = load(JSON.stringify({ protectedPaths: ["!.env", "custom.file", null, "!"] }));

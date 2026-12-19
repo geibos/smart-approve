@@ -12,6 +12,7 @@ import * as os from "node:os";
 import type { ExtensionAPI } from "../types";
 import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "../analysis/paths";
+import { isWorkspaceHints, type Workspace } from "../analysis/shadow/workspace";
 
 export type ModelAnalysis = boolean | "auto-only";
 export type ReviewChange = { model: string } | { llmAnalysis: ModelAnalysis };
@@ -48,6 +49,9 @@ export interface SmartApproveConfig {
   shareProtectedContent: boolean;
   /** Opt-in diagnostics. The shadow classifier cannot make decisions. */
   shadowAnalysis?: boolean;
+  shadowWorkspace?: Omit<Workspace, "cwd">;
+  /** Shorten only human-reviewed advice; never authorize from reduced input. */
+  compactAdvice?: boolean;
   /** Whether to remember decisions. */
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
@@ -99,6 +103,8 @@ function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartAppro
   const config = { ...DEFAULT_CONFIG, coverage: { ...DEFAULT_CONFIG.coverage } };
   // Malformed diagnostic settings must not invalidate working approval settings.
   if (raw.shadowAnalysis === true) config.shadowAnalysis = true;
+  if (config.shadowAnalysis && isWorkspaceHints(raw.shadowWorkspace)) config.shadowWorkspace = raw.shadowWorkspace;
+  if (raw.compactAdvice === true) config.compactAdvice = true;
   for (const key of ["enabled", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
     if (!(key in raw)) continue;
     if (typeof raw[key] === "boolean") config[key] = raw[key];

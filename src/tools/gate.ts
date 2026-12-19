@@ -26,7 +26,10 @@ import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { inspectCommand } from "../approval/semantic-scope";
-import { summarize } from "../analysis/shadow/report";
+import { compactAdvice } from "../analysis/shadow/advice";
+import type { Operation } from "../analysis/shadow/model";
+import { summarizeTree } from "../analysis/shadow/report";
+import { parseOperations } from "../analysis/shadow/tree";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
@@ -143,9 +146,11 @@ export abstract class ToolGate {
     logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
-    const shadow = this.deps.config.shadowAnalysis && this.toolName === "bash" && origin === "tool";
+    const config = this.deps.config;
+    const directBash = this.toolName === "bash" && origin === "tool";
+    const shadow = directBash && config.shadowAnalysis;
     if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
-      if (shadow) this.observe(subject, "routine");
+      if (shadow) this.observe(parseOperations(subject), "routine", params, ctx);
       return { allowed: true };
     }
 
@@ -160,12 +165,16 @@ export abstract class ToolGate {
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
     const key = this.buildKey(subject, params);
     const scopedKey = writes.length ? JSON.stringify([key, writes.map(write => write.paths)]) : key;
+    let tree: Operation | undefined;
+    const mayShorten = directBash && config.compactAdvice && config.mode === "interactive" &&
+      !named && !writes.length && !danger.requiresUserApproval;
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
         label,
         subjectLabel,
         promptSubject: evidence,
+        advisorySubject: mayShorten ? () => compactAdvice(subject, tree ??= parseOperations(subject)) : undefined,
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
@@ -182,14 +191,17 @@ export abstract class ToolGate {
       ctx,
       signal,
     );
-    if (shadow) this.observe(subject, danger.requiresUserApproval ? "critical" : "flagged");
+    if (shadow) this.observe(tree ?? parseOperations(subject), danger.requiresUserApproval ? "critical" : "flagged", params, ctx);
     if (outcome.allowed) return { allowed: true };
     return { allowed: false, result: outcome.result };
   }
 
-  private observe(subject: string, gate: "routine" | "critical" | "flagged"): void {
+  private observe(tree: Operation, gate: "routine" | "critical" | "flagged", params: unknown, ctx: ExtensionCtx): void {
     try {
-      this.deps.logger.log(`bash: shadow ${JSON.stringify({ gate, ...summarize(subject) })}`);
+      const requested = params && typeof params === "object" && "cwd" in params ? params.cwd : undefined;
+      const cwd = typeof requested === "string" && requested ? requested : ctx.cwd ?? "";
+      const summary = summarizeTree(tree, { ...this.deps.config.shadowWorkspace, cwd });
+      this.deps.logger.log(`bash: shadow ${JSON.stringify({ gate, ...summary })}`);
     } catch {
       // Host diagnostics cannot change the decision or expose a parser error containing source text.
       this.deps.logger.log("bash: shadow unavailable");

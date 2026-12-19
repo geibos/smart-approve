@@ -38,6 +38,23 @@ The `dependencies` counters describe syntax, not an execution trace. `pipe` and 
 
 For example, `git -C "$repo" status --short --branch` retains a recognizable read with an unresolved directory. A quoted variable preserves an operand position, not its value. A literal SSH command may include `-p`, `-l`, `-o BatchMode=yes` and `-o ConnectTimeout=N`. This does not establish trust in the endpoint or its shell. A GitLab request without an explicit origin remains unresolved. Recognized `jq` projections, simple `sed` programs and `awk` field prints still carry review restrictions.
 
+For local context, pass a batch instead of a bare array:
+
+```json
+{
+  "commands": ["cd app && glab api projects/42/jobs/7", "ssh ops@node.invalid 'docker ps; journalctl -n 10'"],
+  "workspace": {
+    "cwd": "/work",
+    "repositories": [{ "root": "/work/app", "origin": "gitlab.example.invalid" }],
+    "targets": ["ops@node.invalid"]
+  }
+}
+```
+
+With `shadowAnalysis` enabled, put `repositories` and `targets` under `shadowWorkspace` in the personal config. The host supplies the starting directory. Roots must match exactly; `cd app &&` and `cd app;` have different failure paths. SSH entries use `[user@]host[:port]`. These are lexical hints, not permissions or verified identities. `resolvedWords` counts quoted operands traced to literal assignments. `groups` and `groupedReads` count adjacent independent read candidates and their members, without combining grants or splitting commands.
+
+**Optional interactive advice.** Set `"compactAdvice": true` separately to let the advisory reviewer see a shorter version of eligible local pipelines. Smart Approve keeps the producer and stage order, and can omit long literal `grep` patterns in a stdin-only filter chain. It labels partial reviews, displays the full original command and ignores model-suggested grants for that review. This is not a privacy filter: all other evidence and conversation context may still reach the configured reviewer. Auto mode, mandatory reviews, named services and service input retain the original evidence. Both experimental settings default to off.
+
 ## Coverage
 
 Covered execution surfaces:

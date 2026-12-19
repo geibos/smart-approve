@@ -75,6 +75,8 @@ export interface ApprovalRequest {
   subjectLabel: string;
   /** Subject used by the model prompt. */
   promptSubject: string | (() => string);
+  /** Optional lower-detail input only for advice that cannot authorize the call. */
+  advisorySubject?: () => string | undefined;
   /** Some reviews must omit conversation excerpts even when globally enabled. */
   includeContext?: boolean;
   writes?: readonly WriteTarget[];
@@ -198,7 +200,9 @@ export class ApprovalFlow {
       const advice = semantic && {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
       };
-      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
+      const compact = enabled && initialMode === "interactive" && config.mode === "interactive" && !request.manualReview
+        ? request.advisorySubject?.() : undefined;
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice, compact) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
@@ -212,8 +216,9 @@ export class ApprovalFlow {
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
         const offer = semantic?.storageError ? undefined : semantic;
-        return this.askUser(request, analysis, decision, enabled, ctx, signal,
-          semantic?.storageError ? t.ruleStorageError : note, offer);
+        const reason = semantic?.storageError ? t.ruleStorageError : note;
+        const reviewNote = compact && analysis ? [t.compactAdviceNote, reason].filter(Boolean).join("\n") : reason;
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, reviewNote, offer);
       });
       if (current.kind === "human") return prompt();
       if (!decision) {
@@ -253,6 +258,7 @@ export class ApprovalFlow {
     owner: object,
     signal?: AbortSignal,
     semantic?: SemanticReview,
+    compact?: string,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
@@ -265,8 +271,8 @@ export class ApprovalFlow {
       logger.log(
         `${request.toolName}: analyzeRisk behaviors=[${request.behaviorLabels.join(",")}]`,
       );
-      return await modelInvoker.analyze(
-        typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject,
+      const analysis = await modelInvoker.analyze(
+        compact ?? (typeof request.promptSubject === "function" ? request.promptSubject() : request.promptSubject),
         request.promptSubjectLabel,
         request.behaviorLabels,
         contextSection,
@@ -274,8 +280,12 @@ export class ApprovalFlow {
         config.model,
         signal,
         ctx,
-        semantic,
+        compact ? undefined : semantic,
       );
+      if (!compact || !analysis) return analysis;
+      // A partial review must not propose a grant or train suggestions for the full command.
+      const { risk, recommend, summary, detail } = analysis;
+      return { risk, recommend, summary, detail };
     } catch (e) {
       logger.log(
         `${request.toolName}: LLM analysis failed: ${e instanceof Error ? e.message : String(e)}`,
