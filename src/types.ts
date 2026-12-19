@@ -270,6 +270,9 @@ export interface AllowEntry {
 /** Compact excerpts of the agent's conversation history fed to the LLM. */
 export interface SessionContext {
   firstUser: string | null;
+  previousUser?: string | null;
+  currentUser?: string | null;
+  truncated?: true;
   recentAssistant: string[];
 }
 
