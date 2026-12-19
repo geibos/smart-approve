@@ -16,7 +16,7 @@ test("the total context budget covers the original task and newest plan excerpts
   const gatherer = new SessionContextGatherer();
   assert.equal(gatherer.gather(ctx, 0), null);
   assert.equal(reads, 0);
-  assert.deepEqual(gatherer.gather(ctx, 3), { firstUser: "tas", recentAssistant: [] });
+  assert.deepEqual(gatherer.gather(ctx, 3), { firstUser: "tas", truncated: true, recentAssistant: [] });
   assert.deepEqual(gatherer.gather(ctx, 8), { firstUser: "task", recentAssistant: ["late"] });
   assert.deepEqual(gatherer.gather(ctx, 12), { firstUser: "task", recentAssistant: ["ol", "latest"] });
 });
