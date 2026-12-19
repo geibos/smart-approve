@@ -46,6 +46,8 @@ export interface SmartApproveConfig {
   llmAnalysis: ModelAnalysis;
   /** Include the requested edit and conversation excerpts for direct file reviews. */
   shareProtectedContent: boolean;
+  /** Opt-in diagnostics. The shadow classifier cannot make decisions. */
+  shadowAnalysis?: boolean;
   /** Whether to remember decisions. */
   rememberDecisions: boolean;
   /** Max characters of session context to feed the LLM. */
@@ -95,6 +97,8 @@ export function validSelector(value: string): boolean {
 /** Report field names only. Unknown fields belong to the user and survive saves. */
 function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartApproveConfig {
   const config = { ...DEFAULT_CONFIG, coverage: { ...DEFAULT_CONFIG.coverage } };
+  // Malformed diagnostic settings must not invalidate working approval settings.
+  if (raw.shadowAnalysis === true) config.shadowAnalysis = true;
   for (const key of ["enabled", "autoAskOnDeny", "autoInHeadless", "shareProtectedContent", "rememberDecisions"] as const) {
     if (!(key in raw)) continue;
     if (typeof raw[key] === "boolean") config[key] = raw[key];

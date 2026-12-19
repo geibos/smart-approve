@@ -29,6 +29,15 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   }
 });
 
+test("shadow analysis requires explicit opt-in and never changes invalid-config review policy", t => {
+  const load = profile(t);
+  assert.equal(load('{"shadowAnalysis":true}').config.shadowAnalysis, true);
+  const invalid = load('{"shadowAnalysis":"yes"}');
+  assert.ok(!invalid.config.shadowAnalysis);
+  assert.equal(invalid.config.llmAnalysis, true);
+  assert.equal(invalid.config.rememberDecisions, true);
+});
+
 test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {
   const load = profile(t);
   const store = load(JSON.stringify({ protectedPaths: ["!.env", "custom.file", null, "!"] }));

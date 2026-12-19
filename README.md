@@ -20,6 +20,24 @@ This guide covers **Smart Approve 3.1**. To install the latest published version
 
 **`analysis off` keeps the gate active. `/smart-approve off` pauses all protections in the session.** Model requests may include the full command or Eval cell and conversation excerpts. See [review privacy](#4-protected-paths-and-eval-file-writes) before choosing a reviewer.
 
+## Experimental Bash diagnostics (fork only)
+
+Run `bun run shadow` from this checkout with a JSON array of Bash command strings on standard input. For example:
+
+```sh
+printf '%s\n' '["pwd | wc -l", "git status > report.txt"]' | bun run shadow
+```
+
+The offline command parses strings as data. It neither executes them nor loads your approvals, contacts a model or records a command history. It prints one shape per call in aggregate, plus counts of operations, effects, families and reasons. A pipeline counts as one pipeline, not one per stage. An SSH call and its parsed remote commands count separately.
+
+To observe direct Bash calls in a build of this fork, set `"shadowAnalysis": true` in your personal `smart-approve.json` and restart the host. Remove the key to stop observing. The default is off. Look for `bash: shadow` in the existing Smart Approve log. Each line contains the original gate classification and counts, not arguments, file names or host names. Other existing log entries are unchanged. Eval and service input are not included.
+
+`read` is a recognized local read shape. `context` needs information about the target, execution environment or data flow. `mutation` identifies a write or state change. `restricted` identifies execution, privilege or a review rule. `unresolved` takes precedence for unknown syntax or effects, even if a write is also present. Check the effect counts for mixed calls. **None of these labels grants permission.** The live gate still makes its own decision. Treat the results as structural coverage, not prompts saved.
+
+The `dependencies` counters describe syntax, not an execution trace. `pipe` and `combined` distinguish `|` and `|&`; `redirected` indicates a redirect that may override the connection. `success` and `failure` count `&&` and `||`, `order` counts plain sequences, and `state` flags later steps that can see an earlier shell state change. `remote` counts parsed SSH bodies; `substitution` counts embedded shell operations. Multiple dependencies can apply to one step.
+
+For example, `git -C "$repo" status --short --branch` retains a recognizable read with an unresolved directory. A quoted variable preserves an operand position, not its value. A literal SSH command may include `-p`, `-l`, `-o BatchMode=yes` and `-o ConnectTimeout=N`. This does not establish trust in the endpoint or its shell. A GitLab request without an explicit origin remains unresolved. Recognized `jq` projections, simple `sed` programs and `awk` field prints still carry review restrictions.
+
 ## Coverage
 
 Covered execution surfaces:

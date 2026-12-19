@@ -26,6 +26,7 @@ import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { inspectCommand } from "../approval/semantic-scope";
+import { summarize } from "../analysis/shadow/report";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
@@ -142,7 +143,9 @@ export abstract class ToolGate {
     logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
+    const shadow = this.deps.config.shadowAnalysis && this.toolName === "bash" && origin === "tool";
     if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
+      if (shadow) this.observe(subject, "routine");
       return { allowed: true };
     }
 
@@ -179,8 +182,18 @@ export abstract class ToolGate {
       ctx,
       signal,
     );
+    if (shadow) this.observe(subject, danger.requiresUserApproval ? "critical" : "flagged");
     if (outcome.allowed) return { allowed: true };
     return { allowed: false, result: outcome.result };
+  }
+
+  private observe(subject: string, gate: "routine" | "critical" | "flagged"): void {
+    try {
+      this.deps.logger.log(`bash: shadow ${JSON.stringify({ gate, ...summarize(subject) })}`);
+    } catch {
+      // Host diagnostics cannot change the decision or expose a parser error containing source text.
+      this.deps.logger.log("bash: shadow unavailable");
+    }
   }
 
   async execute(
