@@ -551,3 +551,114 @@ test("chat ignores unsolicited session fields, rejects malformed proposals and n
   const padded = { ...approved, matchedRuleId: " r1 " };
   assert.notEqual(readChatReply(reply(padded), model, semantic)?.matchedRuleId, "r1");
 });
+
+test("review diagnostics distinguish an unavailable reviewer, provider failures and rejected replies", async () => {
+  const issues: string[] = [];
+  const invoker = new ModelInvoker(silent, 0);
+  const analyze = (ctx: ExtensionCtx) => invoker.analyze(subject, "Shell", [], "", translations,
+    "@current", undefined, ctx, undefined, (...args) => issues.push(...args));
+  const ctx = contextWithRegistry({});
+  assert.equal(await analyze(ctx), null);
+  ctx.model = currentChatModel();
+  assert.equal(await analyze(ctx), null);
+  ctx.modelRegistry = { complete: async () => { throw new Error("sensitive failure"); } };
+  assert.equal(await analyze(ctx), null);
+  for (const response of [
+    { ...reply(), stopReason: "error", errorMessage: "sensitive failure" },
+    { ...reply(), stopReason: "length" },
+    { ...reply(), provider: "other" },
+    { ...reply(), content: [{ type: "text", text: "sensitive malformed reply" }] },
+    reply({ summary: "sensitive note" }),
+  ]) {
+    ctx.modelRegistry = { complete: async () => response };
+    assert.equal(await analyze(ctx), null);
+  }
+  const depends = { risk: "medium", recommend: "depends" };
+  ctx.modelRegistry = { complete: async () => reply(depends) };
+  assert.deepEqual(await analyze(ctx), depends);
+  assert.deepEqual(issues, ["unavailable", "unavailable", "provider-error", "provider-error",
+    "incomplete-reply", "unattributed", "invalid-reply", "invalid-reply"]);
+});
+
+test("review diagnostics report a native non-verdict without treating valid native choices as broken chat", async () => {
+  const issues: string[] = [];
+  const registry: HostModelRegistry = { getModelOfType: () => ({}), classify: async () => ({}) };
+  const ctx = contextWithRegistry(registry);
+  const invoker = new ModelInvoker(silent, 0);
+  const analyze = () => invoker.analyze(subject, "Shell", [], "", translations, "typesafe/jev-latest",
+    undefined, ctx, semantic, issue => issues.push(issue));
+  assert.equal(await analyze(), null);
+  registry.classify = async () => ({ answers: {
+    risk: { type: "choice", choice: "low" }, recommend: { type: "choice", choice: "allow" },
+  } });
+  assert.deepEqual(await analyze(), approved);
+  assert.deepEqual(issues, ["native-no-verdict"]);
+});
+
+test("review diagnostics distinguish deadline expiry from cancellation even when the provider rejects on abort",
+  { timeout: 2000 }, async () => {
+    for (const cancel of [true, false]) {
+      const issues: string[] = [];
+      const controller = new AbortController();
+      const ctx = contextWithRegistry({ complete: (_, __, { signal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        if (cancel) controller.abort();
+        return promise;
+      } });
+      ctx.model = currentChatModel();
+      const result = await new ModelInvoker(silent, cancel ? 0 : 10).analyze(subject, "Shell", [], "",
+        translations, "@current", controller.signal, ctx, undefined, issue => issues.push(issue));
+      assert.equal(result, null);
+      assert.deepEqual(issues, cancel ? [] : ["timeout"]);
+    }
+  });
+
+test("review diagnostics report only the first malformed candidate field without changing the verdict", async () => {
+  const operations = ["git", "git"];
+  const ids = ["r1", "r1"];
+  const uncovered = { operationRuleIds: ids, combinedEffectsCovered: false };
+  const cases: [Record<string, unknown>, string | undefined, Record<string, unknown>?][] = [
+    [{ matchedRuleId: 2, operationRuleIds: false }, "invalid-rule-id"],
+    [{ matchedRuleId: "" }, "invalid-rule-id"],
+    [{ matchedRuleId: null }, "missing-step-ids"],
+    [{ operationRuleIds: "r1" }, "invalid-step-ids"],
+    [{ operationRuleIds: ["r1"] }, "invalid-step-ids"],
+    [{ operationRuleIds: ["r1", false] }, "invalid-step-ids"],
+    [{ operationRuleIds: ["r1", ""] }, "invalid-step-ids", { ...uncovered, operationRuleIds: ["r1", ""] }],
+    [{ operationRuleIds: ids }, "missing-effects", uncovered],
+    [{ operationRuleIds: ids, combinedEffectsCovered: "true" }, "invalid-effects", uncovered],
+    [{ operationRuleIds: ids, combinedEffectsCovered: false }, undefined, uncovered],
+    [{ operationRuleIds: ["r1", null] }, undefined, { ...uncovered, operationRuleIds: ["r1", null] }],
+    [{ matchedRuleId: null, operationRuleIds: ids, combinedEffectsCovered: true }, undefined,
+      { operationRuleIds: ids, combinedEffectsCovered: true }],
+  ];
+  const invoker = new ModelInvoker(silent, 0);
+  for (const [fields, issue, expected] of cases) {
+    const response = reply({ ...approved, ...fields });
+    const ctx = contextWithRegistry({ complete: async () => response });
+    ctx.model = currentChatModel();
+    const lookup = { ...semantic, operations };
+    const issues: string[] = [];
+    const result = await invoker.analyze(subject, "Shell", [], "", translations, "@current", undefined,
+      ctx, lookup, (...args) => issues.push(...args));
+    assert.deepEqual(result, { ...approved, ...expected });
+    assert.deepEqual(issues, issue ? [issue] : [], JSON.stringify(fields));
+  }
+});
+
+test("review diagnostics ignore unsolicited rule fields and a failing observer cannot suppress a veto", async () => {
+  const veto = { risk: "high", recommend: "deny" };
+  const ctx = contextWithRegistry({ complete: async () => reply({ ...veto, matchedRuleId: false }) });
+  ctx.model = currentChatModel();
+  const issues: string[] = [];
+  const analyze = (rules: typeof semantic.rules) => new ModelInvoker(silent, 0).analyze(subject, "Shell",
+    [], "", translations, "@current", undefined, ctx, { ...semantic, rules }, issue => {
+      issues.push(issue);
+      throw new Error("observer failure");
+    });
+  assert.deepEqual(await analyze([]), veto);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(await analyze(semantic.rules), veto);
+  assert.deepEqual(issues, ["invalid-rule-id"]);
+});

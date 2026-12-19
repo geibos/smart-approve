@@ -15,7 +15,9 @@
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
-import type { AgentToolResult, ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
+import type { AgentToolResult, ExtensionCtx, ReviewReporter, RiskAnalysis, SemanticReview } from "../types";
+import { diagnosticsFor, noteSelection, noteVerdict, type ReviewEvent } from "./diagnostics";
+import type { ShapeDiagnostic } from "./semantic-scope";
 import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
@@ -46,6 +48,7 @@ export interface ModelInvokerLike {
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
     semantic?: SemanticReview,
+    report?: ReviewReporter,
   ): Promise<RiskAnalysis | null>;
 }
 
@@ -79,6 +82,8 @@ export interface ApprovalRequest {
   promptSubjectLabel: string;
   /** Subject rendered in the confirmation dialog and block text. */
   displaySubject: string;
+  shape?: ShapeDiagnostic;
+  service?: boolean;
   /** Only a direct Bash command, never stdin, Eval or file evidence. */
   semantic?: Pick<SemanticReview, "scope" | "operations" | "operationScopes" | "prefixSteps"> & {
     sessionOnly?: boolean; cwdUnchanged: () => boolean;
@@ -152,6 +157,8 @@ export class ApprovalFlow {
     signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
+    const diagnostics = request.toolName === "bash" ? diagnosticsFor(owner) : undefined;
+    const event = diagnostics?.begin(initialMode, request.shape);
     const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
     const remember = config.rememberDecisions && request.grants.length > 0;
 
@@ -171,16 +178,29 @@ export class ApprovalFlow {
     };
 
     const review = async (): Promise<ApprovalOutcome> => {
+      const enabled = usesModel(config.llmAnalysis, plan());
+      if (event) {
+        event.eligibility = request.manualReview ? "critical" : !ctx.hasUI ? "no-ui" :
+          !config.rememberDecisions ? "memory-off" : !remember ? "unstable-target" :
+          request.service ? "service" : !request.semantic ? "unsupported" :
+          !sessionId ? "no-session" : !ctx.ui.select ? "no-selector" : !enabled ? "analysis-off" : "eligible";
+      }
       const early = preflight();
       if (early) return early;
-      const enabled = usesModel(config.llmAnalysis, plan());
-      const semantic = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
-        request.semantic && ctx.ui.select
-        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model,
-          request.semantic.sessionOnly ? undefined : projectRoot(ctx)) : undefined;
+      const eligible = enabled && remember && sessionId && ctx.hasUI && !request.manualReview &&
+        request.semantic && ctx.ui.select;
+      const root = eligible && !request.semantic?.sessionOnly ? projectRoot(ctx) : undefined;
+      const semantic = eligible && sessionId && request.semantic
+        ? this.deps.rules?.review(sessionId, request.cwd, request.semantic, config.model, root) : undefined;
       let chat = false;
       if (semantic) semantic.onChat = () => { chat = true; };
-      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic) : null;
+      if (event && semantic) {
+        event.durable = semantic.storageError ? "storage-error" : request.semantic?.sessionOnly ? "session-only" :
+          !root ? "no-root" : !semantic.project ? "outside-project" : "loaded";
+        noteSelection(event, semantic);
+      }
+      const analysis = enabled ? await this.analyze(request, ctx, owner, signal, semantic,
+        event ? issue => { event.issue ??= issue; } : undefined) : null;
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
@@ -189,42 +209,61 @@ export class ApprovalFlow {
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
       const decision = this.deps.policy.decide(analysis);
-      const prompt = (note?: string) => inReviewTurn(owner, DIALOG, signal, async () => {
+      if (event && enabled) {
+        noteVerdict(event, analysis, decision);
+        if (semantic) {
+          event.reviewer = chat ? "chat" : analysis || event.issue === "native-no-verdict" ? "native" : "unavailable";
+          event.sent = chat ? semantic.candidates.length : 0;
+        }
+      }
+      const prompt = (reason: ReviewEvent["prompt"], note?: string) => inReviewTurn(owner, DIALOG, signal, async () => {
         const stopped = preflight();
         if (stopped) return stopped;
         if (!ctx.hasUI) return this.noUI(request, "interactive");
-        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, chat ? semantic : undefined);
+        if (event) event.prompt = reason;
+        return this.askUser(request, analysis, decision, enabled, ctx, signal, note, chat ? semantic : undefined, event);
       });
       if (semantic?.storageError && (current.kind === "human" || decision?.verdict !== "block" || current.askOnDeny)) {
-        return prompt(t.ruleStorageError);
+        return prompt("storage-error", t.ruleStorageError);
       }
       if (semantic && (semantic.rules.length || semantic.rulesOmitted) && analysis && sessionId && this.deps.rules) {
         const coverage = this.deps.rules.coverage(sessionId, semantic, analysis);
-        const note = coverage.missing?.length ? t.uncoveredSteps(coverage.missing.join(", ")) : t.ruleMismatch;
+        if (event && chat) {
+          event.coverage = coverage.reason;
+          event.missing = coverage.missing;
+          event.matched = coverage.matches.length;
+        }
+        const note = coverage.missing?.length ? t.uncoveredSteps(
+          coverage.missing.map(n => `#${n} ${semantic.operations?.[n - 1]}`).join(", "),
+        ) : t.ruleMismatch;
         if (decision?.verdict === "allow") {
-          if (!coverage.covered || !ctx.hasUI || initialMode !== config.mode) return prompt(note);
+          if (!coverage.covered || !ctx.hasUI || initialMode !== config.mode) {
+            return prompt(initialMode !== config.mode ? "mode-change" : "mismatch", note);
+          }
           const invalid = this.validateApproval(request, sessionId);
           if (invalid) return invalid;
           if (semantic.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
           try {
             this.deps.rules.use(coverage.matches, analysis.activity);
           } catch {
-            return prompt(t.ruleStorageError);
+            return prompt("storage-error", t.ruleStorageError);
           }
-          logger.log(`${request.toolName}: matched rules ${analysis.operationRuleIds ?? analysis.matchedRuleId}`);
+          if (event) event.result = "reused";
           return { allowed: true, source: "allowlist" };
         }
         if (!coverage.covered) {
-          if (current.kind === "human" || (!decision && current.askOnMissing)) return prompt(note);
-          if (decision?.verdict === "block" && current.askOnDeny) return prompt(`${t.autoDenyReviewNote}\n${note}`);
+          if (current.kind === "human" || (!decision && current.askOnMissing)) {
+            return prompt(decision ? "mismatch" : "no-verdict", note);
+          }
+          if (decision?.verdict === "block" && current.askOnDeny) return prompt("veto", `${t.autoDenyReviewNote}\n${note}`);
         }
       }
-      if (current.kind === "human") return prompt();
+      if (current.kind === "human") return prompt(request.manualReview ? "mandatory" : "interactive");
       if (!decision) {
-        if (current.askOnMissing) return prompt();
+        if (current.askOnMissing) return prompt("no-verdict");
         return this.block(request, "no-verdict", t.blockedNoVerdictNoUI, t.decisionSourceNoVerdictNoUI);
       }
-      if (decision.verdict === "block" && current.askOnDeny) return prompt(t.autoDenyReviewNote);
+      if (decision.verdict === "block" && current.askOnDeny) return prompt("veto", t.autoDenyReviewNote);
       if (decision.verdict === "allow") {
         const invalid = this.validateApproval(request, sessionId);
         if (invalid) return invalid;
@@ -232,10 +271,16 @@ export class ApprovalFlow {
       return this.applyAutoDecision(request, decision, analysis, ctx);
     };
 
-    if (!remember || plan().kind !== "human") return review();
-    const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
-    const key = JSON.stringify([request.toolName, request.cwd, subjects]);
-    return inReviewTurn(owner, key, signal, review);
+    let outcome: ApprovalOutcome;
+    if (remember && plan().kind === "human") {
+      const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
+      const key = JSON.stringify([request.toolName, request.cwd, subjects]);
+      outcome = await inReviewTurn(owner, key, signal, review);
+    } else {
+      outcome = await review();
+    }
+    if (event) diagnostics?.finish(event, outcome, logger);
+    return outcome;
   }
 
   private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
@@ -257,9 +302,13 @@ export class ApprovalFlow {
     owner: object,
     signal?: AbortSignal,
     semantic?: SemanticReview,
+    report?: ReviewReporter,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
-    if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
+    if (modelInvoker.canAnalyze?.(ctx, config.model) === false) {
+      report?.("unavailable");
+      return null;
+    }
 
     beginAnalysisStatus(owner, ctx, t.analyzing);
     try {
@@ -279,11 +328,11 @@ export class ApprovalFlow {
         signal,
         ctx,
         semantic,
+        report,
       );
-    } catch (e) {
-      logger.log(
-        `${request.toolName}: LLM analysis failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
+    } catch {
+      report?.("provider-error");
+      logger.log(`${request.toolName}: LLM analysis failed`);
       return null;
     } finally {
       endAnalysisStatus(owner, ctx);
@@ -325,6 +374,7 @@ export class ApprovalFlow {
     signal?: AbortSignal,
     reviewNote?: string,
     semantic?: RuleReview,
+    event?: ReviewEvent,
   ): Promise<ApprovalOutcome> {
     const { config, allowList, logger, t, rules } = this.deps;
     const remember = config.rememberDecisions && request.grants.length > 0;
@@ -392,7 +442,8 @@ export class ApprovalFlow {
     if (outcome.remember === "similar") {
       if (!semantic || !sessionId || !ctx.hasUI || !this.deps.rules) return this.aborted();
       this.deps.rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, semantic.project,
-        outcome.rule === analysis?.proposedRule ? label : undefined);
+        outcome.rule === analysis?.proposedRule ? label : undefined,
+        event ? kind => { event.save = kind; } : undefined);
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);

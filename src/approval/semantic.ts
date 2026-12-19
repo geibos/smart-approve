@@ -22,12 +22,16 @@ export interface RuleReview extends SemanticReview {
   project?: string;
   candidates: ManagedRule[];
   storageError?: boolean;
+  available: number;
+  compatible: number;
 }
 
-interface Coverage {
+export interface Coverage {
   covered: boolean;
-  missing?: string[];
+  missing?: number[];
   matches: ManagedRule[];
+  reason: "single" | "workflow" | "steps" | "no-id" | "unknown-id" | "wrong-scope" |
+    "revoked" | "step-ids" | "mixed-ids" | "effects";
 }
 
 /** Only public rule fields enter the request. Context, usage and project paths stay local. */
@@ -119,14 +123,18 @@ export class SemanticRules {
   ): RuleReview {
     // A literal preamble participates in review under the task's scope, not an unrelated set/echo grant.
     if (prefixSteps && operationScopes) operationScopes = operationScopes.map((key, i) => i < prefixSteps ? scope : key);
-    const review: RuleReview = { scope, rules: [], candidates: [], operations, operationScopes, prefixSteps };
+    const review: RuleReview = {
+      scope, rules: [], candidates: [], operations, operationScopes, prefixSteps, available: 0, compatible: 0,
+    };
     const entries: ManagedRule[] = [];
     if (root) {
       const relative = path.relative(root, cwd);
       if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
         review.project = root;
         try {
-          for (const entry of this.saved(root)) if (entry.model === model) entries.push(entry);
+          const saved = this.saved(root);
+          review.available += saved.length;
+          for (const entry of saved) if (entry.model === model) entries.push(entry);
           if (validScope(scope)) review.knownActivities = this.history.activities(scope, model);
         } catch {
           // A broken store must not turn a missing candidate into an unconditional auto allow.
@@ -135,8 +143,10 @@ export class SemanticRules {
       }
     }
     for (const entry of this.sessions.get(sessionId) ?? []) {
+      review.available++;
       if (entry.cwd === cwd && entry.model === model) entries.push(entry);
     }
+    review.compatible = entries.length;
     selectRules(review, entries);
     if (review.project && review.candidates.some(entry => entry.level !== "session")) {
       review.workingDirectory = path.relative(review.project, cwd) || ".";
@@ -147,26 +157,40 @@ export class SemanticRules {
   coverage(sessionId: string, review: RuleReview, analysis: RiskAnalysis): Coverage {
     const matches: ManagedRule[] = [];
     const live = this.sessions.get(sessionId);
-    const match = (id: string | null | undefined, scope: string | undefined): boolean => {
-      const entry = review.candidates.find(item => item.rule.id === id && item.rule.scope === scope);
-      if (!entry || (entry.level === "session" && !live?.includes(entry))) return false;
-      if (!matches.includes(entry)) matches.push(entry);
-      return true;
+    let failure: Coverage["reason"] | undefined;
+    const match = (id: string | null | undefined, scope?: string, legacyScope?: string): boolean => {
+      const entry = review.candidates.find(item => item.rule.id === id);
+      if (!entry) failure ??= id ? "unknown-id" : "no-id";
+      else if (entry.rule.scope !== scope && entry.rule.scope !== legacyScope) failure ??= "wrong-scope";
+      else if (entry.level === "session" && !live?.includes(entry)) failure ??= "revoked";
+      else {
+        if (!matches.includes(entry)) matches.push(entry);
+        return true;
+      }
+      return false;
     };
     const { operations, operationScopes, scope } = review;
-    if (!operations) return { covered: match(analysis.matchedRuleId, scope), matches };
-    const ids = analysis.operationRuleIds;
-    if (!ids || ids.length !== operations.length) return { covered: false, matches };
     const workflow = analysis.matchedRuleId;
+    if (!operations) {
+      const covered = match(workflow, scope);
+      return { covered, matches, reason: failure ?? "single" };
+    }
+    const ids = analysis.operationRuleIds;
+    if (!ids || ids.length !== operations.length) return { covered: false, matches, reason: "step-ids" };
     const firstTask = review.prefixSteps ?? 0;
-    const workflowMatch = workflow && (match(workflow, scope) || (firstTask > 0 && match(workflow, operations[0])));
-    const missing: string[] = [];
+    const workflowMatch = workflow && match(workflow, scope, firstTask > 0 ? operations[0] : undefined);
+    const missing: number[] = [];
     for (const [i, id] of ids.entries()) {
       const covered = (i >= firstTask || id === ids[firstTask]) &&
         (workflow ? id === workflow && workflowMatch : match(id, operationScopes?.[i]));
-      if (!covered) missing.push(`#${i + 1} ${operations[i]}`);
+      if (!covered) {
+        failure ??= "mixed-ids";
+        missing.push(i + 1);
+      }
     }
-    return { covered: !missing.length && analysis.combinedEffectsCovered === true, missing, matches };
+    if (analysis.combinedEffectsCovered !== true) failure ??= "effects";
+    return { covered: !missing.length && analysis.combinedEffectsCovered === true, missing, matches,
+      reason: failure ?? (workflow ? "workflow" : "steps") };
   }
 
   /** Commit usage only after the policy, target and every step passed. The store
@@ -183,18 +207,21 @@ export class SemanticRules {
     }
   }
 
-  add(sessionId: string, cwd: string, scope: string, model: string, text: string, project?: string, activity?: string): string {
+  add(sessionId: string, cwd: string, scope: string, model: string, text: string, project?: string, activity?: string,
+    onSave?: (kind: "created" | "duplicate") => void): string {
     const rules = this.sessions.get(sessionId) ?? [];
     const family = activity ? readFamily(activity) : undefined;
     const duplicate = rules.find(entry => entry.cwd === cwd && entry.model === model && entry.project === project &&
       entry.rule.scope === scope && entry.rule.text === text);
     if (duplicate) {
       if (family) duplicate.family ??= family;
+      onSave?.("duplicate");
       return duplicate.rule.id;
     }
     const rule = { id: `r${this.nextId++}`, text, scope };
     rules.push({ rule, cwd, model, project, family, level: "session", uses: 0 });
     this.sessions.set(sessionId, rules);
+    onSave?.("created");
     return rule.id;
   }
 

@@ -4,6 +4,57 @@ import { analyzeCommand } from "../analysis/shell/analyze";
 import { findExecCommands, quoteShellArgument } from "../analysis/shell/shell-words";
 import type { DangerAnalysis } from "../types";
 
+type Operator = "pipe" | "chain" | "loop" | "substitution" | "redirect" | "heredoc";
+type Exclusion = "empty" | "too-long" | "malformed" | "operation-limit" | "launcher" | "ssh" | "critical";
+
+export interface ShapeDiagnostic {
+  nodes: number;
+  form: "docker-tail" | "journal-lines" | "journal-terms" | "curl-timeout" | "fixed" | "compound" | "dynamic" | "unknown";
+  operators?: readonly Operator[];
+  exclusion?: Exclusion;
+}
+
+// Standalone patterns adapted from mentalfl0w/smart-approve (MIT),
+// 8be849cb9cb2734f3ec40a8312833ea95e4ab52e, command-form.ts and semantic-scope.ts.
+// Diagnostic labels only: no identities, variable slots or authorization rules.
+function standalone(source: string): ShapeDiagnostic["form"] {
+  if (/^docker logs (?:--tail|-n) [1-9]\d{0,5} \w[\w.-]*$/.test(source) ||
+      /^docker logs \w[\w.-]* (?:--tail|-n) [1-9]\d{0,5}$/.test(source)) return "docker-tail";
+  if (/^journalctl (?:-n |--lines=)[1-9]\d{0,5}$/.test(source)) return "journal-lines";
+  if (/^journalctl -u \w[\w.-]* --grep [A-Za-z][A-Za-z0-9]{0,31} -n [1-9]\d{0,5}$/.test(source)) return "journal-terms";
+  if (/^curl -q (?:--max-time|-m) [1-9]\d{0,5} https:\/\/[\w.-]+\/[\w./-]*$/.test(source)) return "curl-timeout";
+  return "fixed";
+}
+
+class Shape {
+  nodes = 0;
+  operators = new Set<Operator>();
+  form: ShapeDiagnostic["form"] = "unknown";
+  exclusion?: Exclusion;
+
+  visit(node: SyntaxNode): void {
+    switch (node.type) {
+      case "Pipeline": if (node.commands.length > 1) this.operators.add("pipe"); break;
+      case "Script": case "CompoundList": if (node.commands.length > 1) this.operators.add("chain"); break;
+      case "AndOr": this.operators.add("chain"); break;
+      case "For": case "ArithmeticFor": case "While": case "Select": this.operators.add("loop"); break;
+      case "CommandExpansion": case "ProcessSubstitution": this.operators.add("substitution"); break;
+      case "Redirect": case "HereString": this.operators.add("redirect"); break;
+      case "HereDoc": this.operators.add("heredoc"); break;
+      case "SimpleExpansion": case "ParameterExpansion": case "ArithmeticExpansion":
+      case "Glob": case "ExtendedGlob": case "BraceExpansion": this.form = "dynamic"; break;
+    }
+  }
+
+  diagnostic(): ShapeDiagnostic {
+    const compound = this.nodes > 1 || this.operators.size > 0;
+    const result: ShapeDiagnostic = { nodes: this.nodes, form: compound ? "compound" : this.form };
+    if (this.operators.size) result.operators = [...this.operators];
+    if (this.exclusion) result.exclusion = this.exclusion;
+    return result;
+  }
+}
+
 const WRAPPERS: Record<string, true> = {
   sudo: true, doas: true, su: true, runuser: true, chroot: true, nsenter: true, unshare: true,
   env: true, command: true, builtin: true, exec: true, eval: true, source: true, trap: true, fc: true,
@@ -68,16 +119,19 @@ const STATE_CHANGES: Record<string, true> = {
   local: true, readonly: true, bind: true, let: true,
 };
 
-function staticRemoteList(source: string): string[] | undefined {
+function staticRemoteList(source: string, shape?: Shape): string[] | undefined {
   if (/[^\w@%+:,./= '"\t\n;&|-]/.test(source)) return;
   const operations: string[] = [];
   try {
     const script = parse(source);
     if (script.errors?.length || !script.commands.length) return;
+    shape?.visit(script);
     for (const statement of script.commands) {
       if (statement.background) return;
       const chain = statement.command;
+      if (chain.type === "AndOr") shape?.visit(chain);
       for (const part of chain.type === "AndOr" ? chain.commands : [chain]) {
+        if (part.type === "Pipeline") shape?.visit(part);
         if (part.type === "Pipeline" && part.prefixes.length) return;
         for (const node of part.type === "Pipeline" ? part.commands : [part]) {
           if (node.type !== "Command") return;
@@ -106,8 +160,11 @@ interface Inspection {
 
 /** Parse the local command once. The full source, not these labels, is the
  * evidence. Repeated executables and commands inside loops retain their slots. */
-function invocations(source: string): Command[] | undefined {
-  if (!source.trim() || source.length > 128_000) return;
+function invocations(source: string, shape?: Shape): Command[] | undefined {
+  if (source.length > 128_000 || !source.trim()) {
+    if (shape) shape.exclusion = source.length > 128_000 ? "too-long" : "empty";
+    return;
+  }
   const commands: Command[] = [];
   let complete = true;
   function visit(node: SyntaxNode): void {
@@ -117,8 +174,10 @@ function invocations(source: string): Command[] | undefined {
       complete = false;
       return;
     }
+    shape?.visit(node);
     if (node.type === "Command") {
       if (commands.length >= 64) {
+        if (shape) shape.exclusion = "operation-limit";
         complete = false;
         return;
       }
@@ -162,15 +221,31 @@ function setupLength(source: string, commands: Command[]): number {
 }
 
 /** A scope only selects candidates. Mandatory checks run before model matching. */
-export function inspectCommand(command: string, cwd?: string, sessionRoot?: string): Inspection | undefined {
-  const commands = invocations(command);
+export function inspectCommand(command: string, cwd?: string, sessionRoot?: string,
+  report?: (shape: ShapeDiagnostic) => void): Inspection | undefined {
+  const shape = report ? new Shape() : undefined;
+  const result = inspect(command, cwd, sessionRoot, shape);
+  if (shape && report) {
+    if (result?.critical) shape.exclusion = "critical";
+    else if (!result?.scope) shape.exclusion ??= "malformed";
+    report(shape.diagnostic());
+  }
+  return result;
+}
+
+function inspect(command: string, cwd?: string, sessionRoot?: string, shape?: Shape): Inspection | undefined {
+  const commands = invocations(command, shape);
   if (!commands) return;
+  if (shape) {
+    shape.nodes = commands.length;
+    if (commands.length === 1 && !shape.operators.size && shape.form !== "dynamic") shape.form = standalone(command);
+  }
   const operations: string[] = [];
   let destination: string | undefined;
   let local = false;
   let changesDirectory = false;
   let sessionOnly = false;
-  let eligible = true;
+  let exclusion: Exclusion | undefined;
   for (const node of commands) {
     const name = node.name?.value ?? "assignment";
     const executable = program(name);
@@ -178,11 +253,11 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     const end = last?.type === "HereDoc" ? last.closing?.end ?? node.end : node.end;
     const source = command.slice(node.pos, end);
     if (executable === "ssh") {
-      const ssh = inspectSsh(source);
+      const ssh = inspectSsh(source, shape, source.length === command.length);
       if (ssh?.critical) return ssh;
-      if (!ssh?.scope || (destination && destination !== ssh.scope)) eligible = false;
+      if (!ssh?.scope || (destination && destination !== ssh.scope)) exclusion = "ssh";
       else destination = ssh.scope;
-      if (last?.type === "HereDoc" && commands.length !== 1) eligible = false;
+      if (last?.type === "HereDoc" && commands.length !== 1) exclusion = "ssh";
       if (ssh?.operations) operations.push(...ssh.operations);
       else operations.push(name);
       continue;
@@ -197,7 +272,7 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
     const args = node.args.map(arg => arg.type === "Word" ? arg.value : arg.text);
     if (executable === "find") {
       for (const nested of findExecCommands(args)) {
-        eligible = false;
+        exclusion = "launcher";
         if (program(nested.args[0]) === "ssh") {
           const ssh = inspectSsh(["ssh", ...nested.args.slice(1).map(quoteShellArgument)].join(" "));
           if (ssh?.critical) return ssh;
@@ -212,14 +287,18 @@ export function inspectCommand(command: string, cwd?: string, sessionRoot?: stri
       const risk = analyzeCommand(text, cwd, sessionRoot);
       if (risk.requiresUserApproval) return { critical: risk };
     }
-    if (executable === "systemctl" && args.some(arg => /[$`]/.test(arg))) eligible = false;
+    if (executable === "systemctl" && args.some(arg => /[$`]/.test(arg))) exclusion = "launcher";
     if (node.name && (!/^(?:\/(?:[\w.+-]+\/)*)?\w[\w.+-]*$/.test(node.name.text) ||
         WRAPPERS[executable] === true || (STATE_CHANGES[executable] === true && executable !== "cd"))) {
       // A computed launcher or an opaque wrapper could change the SSH destination.
-      eligible = false;
+      exclusion = "launcher";
     }
   }
-  if (!eligible || operations.length > 64) return;
+  if (shape) shape.nodes = operations.length;
+  if (exclusion || operations.length > 64) {
+    if (shape) shape.exclusion = exclusion ?? "operation-limit";
+    return;
+  }
   if (operations.length === 1) return { scope: destination ?? operations[0] };
   const prefixSteps = destination ? 0 : setupLength(command, commands);
   const scope = destination ?? operations[prefixSteps];
@@ -263,7 +342,7 @@ export function validScope(value: unknown): value is string {
     (STATE_CHANGES[executable] !== true || executable === "cd");
 }
 
-function inspectSsh(command: string): Inspection | undefined {
+function inspectSsh(command: string, shape?: Shape, wholeCommand = false): Inspection | undefined {
   const simple = staticWords(command);
   const script = !simple && command.includes("'") ? remoteScript(command) : undefined;
   const words = simple ?? script?.connection;
@@ -279,7 +358,11 @@ function inspectSsh(command: string): Inspection | undefined {
   const risk = analyzeCommand(source, "/", "", "remote");
   if (risk.requiresUserApproval) return { critical: risk };
   const scope = words.slice(0, i).join(" ");
-  if (remote) return directCommand(remote) ? { scope } : undefined;
-  const operations = staticRemoteList(source);
+  if (remote) {
+    if (!directCommand(remote)) return;
+    if (wholeCommand && shape?.nodes === 1 && command === `${scope} '${source}'`) shape.form = standalone(source);
+    return { scope };
+  }
+  const operations = staticRemoteList(source, shape);
   if (operations) return { scope, operations };
 }

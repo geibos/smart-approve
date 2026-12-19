@@ -37,13 +37,13 @@ export interface PolicyDecision {
   reason: "ai-risk" | "ai-recommend";
 }
 
-function normalizeRisk(raw: string | undefined): "low" | "medium" | "high" | null {
+export function normalizeRisk(raw: string | undefined): "low" | "medium" | "high" | null {
   if (typeof raw !== "string") return null;
   const v = raw.trim().toLowerCase();
   return v === "low" || v === "medium" || v === "high" ? v : null;
 }
 
-function normalizeRecommend(raw: string | undefined): "allow" | "deny" | null {
+export function normalizeRecommend(raw: string | undefined): "allow" | "deny" | null {
   if (typeof raw !== "string") return null;
   const v = raw.trim().toLowerCase();
   if (v === "allow" || v === "approve" || v === "yes") return "allow";

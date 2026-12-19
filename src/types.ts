@@ -235,6 +235,13 @@ export interface SemanticReview {
   onChat?: () => void;
 }
 
+/** Bounded diagnostics only. Never pass provider content or exception text. */
+export type ReviewIssue =
+  | "timeout" | "unavailable" | "provider-error" | "invalid-reply" | "unattributed" | "incomplete-reply"
+  | "invalid-rule-id" | "missing-step-ids" | "invalid-step-ids" | "missing-effects" | "invalid-effects"
+  | "native-no-verdict";
+export type ReviewReporter = (issue: ReviewIssue) => void;
+
 /** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
   risk?: string;

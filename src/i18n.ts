@@ -56,6 +56,8 @@ export interface I18nLang {
   disableCancelled: string;
   saveFailed: string;
   cmdHelp: string;
+  diagnosticsTitle: string;
+  diagnosticsEmpty: string;
   rulesEmpty: string;
   ruleClose: string;
   ruleSession: string;
@@ -190,7 +192,9 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] 无法写入 smart-approve.json，审查设置未更改。",
     unsupportedRole: role => `[smart-approve] 当前宿主无法解析 ${role}。输入 /smart-approve model @current 使用当前模型，或用 /smart-approve model provider/model-id 指定模型。`,
     invalidConfig: (fields, file) => `[smart-approve] 配置有误（${fields}），已停用模型审查和授权记忆。请修正 ${file} 后重新加载插件。`,
-    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
+    cmdHelp: "用法 /smart-approve auto | interactive | off [--persist] | on [--persist] | status | diagnostics | analysis on/auto-only/off | model <@current 或 provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id>（无参数时切换模式）",
+    diagnosticsTitle: "[smart-approve] 本次会话的 Bash 审查统计及最近五次结果（步骤从 1 开始）",
+    diagnosticsEmpty: "[smart-approve] 本次会话尚无已完成的 Bash 审查。",
     rulesEmpty: "[smart-approve] 当前会话、当前项目和全局均无已确认的规则。",
     ruleClose: "关闭",
     ruleSession: "本次会话",
@@ -316,7 +320,9 @@ const I18N: Record<Lang, I18nLang> = {
     reviewSaveFailed: "[smart-approve] Could not save smart-approve.json. Review settings are unchanged.",
     unsupportedRole: role => `[smart-approve] This host cannot resolve ${role}. Use /smart-approve model @current or /smart-approve model provider/model-id to select a reviewer.`,
     invalidConfig: (fields, file) => `[smart-approve] Invalid configuration (${fields}). Model review and decision memory are disabled. Fix ${file} and reload the extension.`,
-    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
+    cmdHelp: "Usage /smart-approve auto | interactive | off [--persist] | on [--persist] | status | diagnostics | analysis on/auto-only/off | model <@current or provider/model-id> | rules | suggestions | promote <id> | edit <id> | revoke <id> (no args toggles mode)",
+    diagnosticsTitle: "[smart-approve] Bash reviews this session and last five outcomes (steps start at 1)",
+    diagnosticsEmpty: "[smart-approve] No completed Bash reviews in this session.",
     rulesEmpty: "[smart-approve] No confirmed session, current project or global rules.",
     ruleClose: "Close",
     ruleSession: "Session",

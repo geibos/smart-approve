@@ -83,6 +83,131 @@ for (const mode of ["auto", "interactive"]) {
   });
 }
 
+function diagnostics(home: string) {
+  const log = fs.readFileSync(path.join(home, ".omp/agent/logs/smart-approve.log"), "utf8");
+  return log.split("\n").filter(line => line.includes(" bash: review ")).map(line =>
+    JSON.parse(line.slice(line.indexOf(" bash: review ") + " bash: review ".length)));
+}
+
+test("diagnostics separate new saves, duplicates, missing step scopes and actual reuse", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const primary = "curl https://private.invalid/hidden";
+    const second = "wget https://private.invalid/other";
+    h.ctx.ui.select = async (_, choices) => choices.find(label => label === t.editSimilar);
+    h.setReview(async () => ({ risk: "medium", recommend: "depends", proposedRule: "personal draft" }));
+    await h.run(primary);
+    await h.run(primary);
+    h.setReview(async () => ({ ...chain, operationRuleIds: ["r1", null] }));
+    await h.run(`${primary} | jq .`);
+    h.setReview(async () => ({ risk: "medium", recommend: "depends" }));
+    await h.run(second);
+    h.setReview(async () => ({ ...chain, operationRuleIds: ["r1", "r2"] }));
+    await h.run(`${primary}; ${second}`);
+    const events = diagnostics(home);
+    assert.equal(events.length, 5);
+    assert.equal(events[0].selection, "empty");
+    assert.equal(events[0].recommend, "depends");
+    assert.equal(events[0].save, "created");
+    assert.equal(events[1].save, "duplicate");
+    assert.equal(events[2].candidates, 1);
+    assert.equal(events[2].workflow, true);
+    assert.deepEqual(events[2].gaps, [2]);
+    assert.deepEqual(events[2].missing, [2]);
+    assert.deepEqual(events[2].operators, ["pipe"]);
+    assert.equal(events[4].reviewer, "chat");
+    assert.equal(events[4].sent, 2);
+    assert.equal(events[4].coverage, "steps");
+    assert.equal(events[4].result, "reused");
+    assert.equal(events[4].matched, 2);
+    assert.equal(h.host.delegated.length, 5);
+    const summary = await h.manage("diagnostics");
+    assert.match(summary, /5/);
+    assert.ok(summary.includes("reused"));
+    assert.equal(h.prompts.length, 5);
+    for (const secret of [home, "private.invalid", "hidden", edited, "personal draft", "first"]) {
+      assert.ok(!JSON.stringify(events).includes(secret));
+      assert.ok(!summary.includes(secret));
+    }
+    await h.host.handlers.get("session_switch")![0]({}, h.ctx);
+    assert.equal(await h.manage("diagnostics"), t.diagnosticsEmpty);
+  });
+});
+
+test("model veto, invalid responses, uncovered effects and revoked IDs have distinct evidence", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    await h.run(original);
+    const cmd = "ssh admin@server01 'docker ps; docker logs nginx'";
+    const complete = { ...match, operationRuleIds: ["r1", "r1"] };
+    const cases = [
+      [async () => ({ ...complete, combinedEffectsCovered: false }), "coverage", "effects"],
+      [async () => complete, "issue", "missing-effects"],
+      [async () => ({ ...complete, operationRuleIds: ["r1"] }), "issue", "invalid-step-ids"],
+      [async () => ({ ...complete, combinedEffectsCovered: true, risk: "high" }), "decision", "block"],
+      [async () => ({ risk: "bad-secret", recommend: "private-verdict" }), "decision", "no-verdict"],
+      [async () => { throw Error("private-exception"); }, "issue", "provider-error"],
+      [async () => {
+        await h.manage("revoke r1");
+        return { ...complete, combinedEffectsCovered: true };
+      }, "coverage", "revoked"],
+    ] as const;
+    for (const [review, key, value] of cases) {
+      h.setReview(review);
+      assert.equal((await h.run(cmd)).isError, true);
+      assert.equal(diagnostics(home).at(-1)[key], value);
+    }
+    assert.doesNotMatch(JSON.stringify(diagnostics(home)), /admin|server01|bad-secret|private-/);
+    assert.deepEqual(h.host.delegated, [{ command: original }]);
+  });
+});
+
+test("native review cannot receive selected chat rules or report a missing ID", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home, "interactive");
+    await h.manage("model typesafe/jev-latest");
+    const chat = h.ctx.models!.resolve!("@tiny")!;
+    h.ctx.modelRegistry!.find = () => ({ ...chat, provider: "typesafe", id: "jev-latest" });
+    await h.run(original);
+    assert.equal(diagnostics(home)[0].save, "created");
+    h.ctx.modelRegistry = {
+      getModelOfType: () => ({ provider: "typesafe", id: "jev-latest", type: "classifier" }),
+      classify: async () => ({
+        stopReason: "stop", answers: {
+          risk: { type: "choice", choice: "low" },
+          recommend: { type: "choice", choice: "allow" },
+        },
+      }),
+    };
+    assert.equal((await h.run(similar)).isError, true);
+    const last = diagnostics(home).at(-1);
+    assert.equal(last.reviewer, "native");
+    assert.equal(last.candidates, 1);
+    assert.equal(last.sent, 0);
+    assert.equal(last.coverage, undefined);
+  });
+});
+
+test("diagnostics distinguish unreviewed, exact, mandatory and excluded SSH calls", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    assert.equal(await h.manage("diagnostics"), t.diagnosticsEmpty);
+    h.ctx.ui.select = async () => t.sessionAllow;
+    await h.run("pwd");
+    await h.run(original);
+    await h.run(original);
+    await h.run("sudo id");
+    await h.run('ssh "$HOST" uptime');
+    const events = diagnostics(home);
+    assert.equal(events.length, 4);
+    assert.equal(events[1].result, "exact");
+    assert.equal(events[2].eligibility, "critical");
+    assert.equal(events[3].exclusion, "ssh");
+    assert.equal(h.prompts.length, 3);
+    assert.equal(h.host.delegated.length, 5);
+  });
+});
+
 const workflow = [
   "glab api 'projects/42/repository/tags?per_page=8' | jq -r '.[].name'",
   'for t in deployment statefulset; do glab api "projects/42/repository/files/templates%2F_${t}.tpl/raw?ref=master" | grep -inE \'terminationGrace|\\.Values\'; done',
@@ -106,6 +231,12 @@ test("a single workflow rule can still cover a pipeline, loop and checkout", asy
     assert.equal(h.prompts.length, 2);
     const evidence = JSON.parse(h.prompts[1].split("\n")[1]);
     assert.equal(evidence.subject, next);
+    const event = diagnostics(home).at(-1);
+    assert.equal(event.nodes, 6);
+    assert.equal(event.coverage, "workflow");
+    assert.deepEqual(event.gaps, [2, 4, 5, 6]);
+    assert.ok(event.operators.includes("loop"));
+    assert.equal(event.result, "reused");
     assert.deepEqual(evidence.operations, ["glab", "jq", "glab", "grep", "git", "git"]);
     assert.deepEqual(evidence.rules, [{ id: "r1", text, scope: "glab" }]);
     assert.deepEqual(h.host.delegated.at(-1), { command: next });
@@ -423,6 +554,7 @@ test("a matching rule fits at 4096 JSON characters, but at 4097 auto mode must a
       } else {
         assert.equal(outcome.isError, true);
         assert.deepEqual(sent, []);
+        assert.equal(diagnostics(home).at(-1).selection, "budget");
         assert.equal(h.host.delegated.length, 1);
       }
     });
@@ -640,6 +772,7 @@ test("durable reviews distinguish workspace-relative directories and never cover
     for (const cmd of [`${command}; cd ../other && pwd`, `${command}; cd test && pwd`]) {
       assert.equal((await h.run(cmd)).isError, true);
       assert.deepEqual(JSON.parse(h.prompts.at(-1)!.split("\n")[1]).rules, []);
+      assert.equal(diagnostics(home).at(-1).durable, "session-only");
     }
     assert.equal(fs.existsSync(path.join(dir, "smart-approve-history.json")), false);
     assert.equal(rules.managed("first", project)[0].uses, 1);

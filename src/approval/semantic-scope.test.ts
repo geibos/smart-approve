@@ -1,6 +1,57 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inspectCommand, validScope } from "./semantic-scope";
+import { inspectCommand, validScope, type ShapeDiagnostic } from "./semantic-scope";
+
+function diagnostic(command: string): ShapeDiagnostic {
+  const reports: ShapeDiagnostic[] = [];
+  const result = inspectCommand(command, undefined, undefined, shape => reports.push(shape));
+  assert.deepEqual(result, inspectCommand(command));
+  assert.equal(reports.length, 1);
+  return reports[0];
+}
+
+test("standalone forms report no operands, including literal SSH payloads", () => {
+  for (const [command, form] of [
+    ["docker logs --tail 12 private", "docker-tail"],
+    ["docker logs private -n 2", "docker-tail"],
+    ["journalctl --lines=123", "journal-lines"],
+    ["journalctl -u private.service --grep Secret -n 9", "journal-terms"],
+    ["curl -q -m 2 https://private.invalid/secret", "curl-timeout"],
+  ]) {
+    assert.deepEqual(diagnostic(command), { nodes: 1, form });
+    assert.deepEqual(diagnostic(`ssh -p 22 private '${command}'`), { nodes: 1, form });
+  }
+  for (const command of [
+    "docker logs -n 1 -n 2 private", "journalctl -n 0", "journalctl -u private --grep '.*' -n 2",
+    "curl -q -m 1 http://private.invalid/", "ssh private journalctl -n 3", "echo 'a | b && c'",
+    "(ssh private 'journalctl -n 3')", "ssh private 'journalctl -n 3' # comment",
+  ]) assert.deepEqual(diagnostic(command), { nodes: 1, form: "fixed" });
+});
+
+test("workflow diagnostics count operations without promoting a nested form", () => {
+  assert.deepEqual(diagnostic("set -e; ssh private 'journalctl -n 3 | head'"),
+    { nodes: 3, form: "compound", operators: ["chain", "pipe"] });
+  assert.deepEqual(diagnostic("ssh private 'bash -se' <<'END'\njournalctl -n 3\nEND"),
+    { nodes: 1, form: "compound", operators: ["heredoc"] });
+  const loop = diagnostic('for f in a b; do echo "$(git show "$f")" | grep value > private; done');
+  assert.equal(loop.nodes, 3);
+  assert.equal(loop.form, "compound");
+  assert.deepEqual(loop.operators?.slice().sort(), ["loop", "pipe", "redirect", "substitution"]);
+  assert.deepEqual(diagnostic("docker logs -n $SECRET private"), { nodes: 1, form: "dynamic" });
+});
+
+test("unscoped and mandatory checks still report one bounded reason", () => {
+  for (const [command, exclusion] of [
+    [" ", "empty"], ["x".repeat(128001), "too-long"], ["echo 'private", "malformed"],
+    ["id;".repeat(65), "operation-limit"], ["$PRIVATE status", "launcher"],
+    ["ssh $PRIVATE id", "ssh"], ["ssh private id; ssh other id", "ssh"],
+    ["echo private; systemctl reboot", "critical"],
+  ]) {
+    const shape = diagnostic(command);
+    assert.equal(shape.exclusion, exclusion);
+    assert.equal(JSON.stringify(shape).includes("private"), false);
+  }
+});
 
 function semanticScope(command: string) {
   return inspectCommand(command)?.scope;

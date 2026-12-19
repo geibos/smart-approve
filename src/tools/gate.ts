@@ -25,7 +25,7 @@ import type {
 import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
-import { inspectCommand } from "../approval/semantic-scope";
+import { inspectCommand, type ShapeDiagnostic } from "../approval/semantic-scope";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
@@ -134,12 +134,11 @@ export abstract class ToolGate {
     if (signal?.aborted || ctx.signal?.aborted) return { allowed: false, result: cancelledResult() };
     if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
 
-    const { logger, lang } = this.deps;
+    const { lang } = this.deps;
     const subject = this.extractSubject(params);
     if (!subject.trim()) return { allowed: true };
 
     const effectiveCwd = this.resolveCwd(params, ctx);
-    logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
     if (!analysis.behaviors.length && !analysis.requiresUserApproval) {
@@ -148,8 +147,9 @@ export abstract class ToolGate {
 
     const writes = analysis.writes ?? [];
     const named = typeof params === "object" && params !== null && "name" in params && !!params.name;
+    let shape: ShapeDiagnostic | undefined;
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
-      ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
+      ? inspectCommand(subject, effectiveCwd, ctx.cwd, result => { shape = result; }) : undefined;
     const danger = inspection?.critical ?? analysis;
     const label = danger.labels[0]?.[lang] || danger.labels[0]?.en || "danger";
     const subjectLabel = this.subjectDisplayLabel();
@@ -166,6 +166,8 @@ export abstract class ToolGate {
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
+        shape,
+        service: named || origin === "proc",
         semantic: origin === "tool" && !named && !writes.length && inspection?.scope ? {
           scope: inspection.scope,
           operations: inspection.operations,
