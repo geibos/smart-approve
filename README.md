@@ -262,9 +262,9 @@ The prompt explains when remembering decisions is disabled, the host supplies no
 
 Named services and requests with `pty: true`, `async: true` or a nonempty `notify` pattern cannot create or reuse a pipeline range. Existing exact and fixed grants retain their previous behavior. [Local activity history](#suggestions-from-manual-approvals) can still record the SSH username, host and operation names when the reviewer supplies a valid activity.
 
-New input cancels pending approvals, including queued reviews and late model answers. It also clears pipeline ranges, even for a clarification. Previously saved exact and fixed grants still apply independently. Already dispatched operations may continue.
+A host input event cancels pending approvals, including queued reviews and late model answers. It also clears pipeline ranges, even for a clarification. Previously saved exact and fixed grants still apply independently. Already dispatched operations may continue.
 
-The range choice requires an observed input and a linked user message on the active branch. Hosts without input events or a verifiable session index keep the existing choices. The range cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
+The range choice requires an observed input and a linked user message on the active branch. Hosts without input events or a verifiable session index keep the existing choices. Tree navigation and compaction clear the range. Direct SDK calls can skip input events. If the host reports a pending message during a pipeline check, the range is unavailable. An input invisible to both the queue and session history cannot be detected. The range cannot be promoted. Use `/smart-approve rules` to find its ID and `/smart-approve revoke r1` to revoke it. The pipe sends standard output to `wc -l`. Standard error can still contain log text. Executable names and SSH aliases can still resolve differently over time.
 
 #### Why am I being asked again?
 

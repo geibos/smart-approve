@@ -122,6 +122,9 @@ class SmartApprove {
 
   register(): void {
     this.pi.on("input", (_event, ctx) => this.lifetimes.input(ctx));
+    for (const event of ["session_tree", "session_compact"] as const) {
+      this.pi.on(event, (_event, ctx) => this.lifetimes.invalidateTurn(sessionIdOf(ctx)));
+    }
     this.pi.on("tool_call", (event, ctx) => this.beforeCall(event, ctx));
     this.pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionCtx) => {
       if (this.procInputEnabled) onServiceResult(event, ctx);

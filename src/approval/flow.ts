@@ -153,7 +153,7 @@ export class ApprovalFlow {
     const lifetime = this.deps.lifetimes?.signal(sessionId);
     const turns = this.deps.lifetimes;
     signal = reviewSignal(signal, ctx.signal, lifetime, turns?.pending(sessionId), this.deps.reviewSettingsSignal?.());
-    const rangeReady = !!request.semantic?.workflowRange && turns?.workflowReady(ctx);
+    const rangeReady = !!request.semantic?.workflowRange;
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
     const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
@@ -181,8 +181,7 @@ export class ApprovalFlow {
           root && sessionId && ctx.hasUI && ctx.ui.select && !request.manualReview && request.semantic && this.deps.rules) {
         if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
         if (rangeReady && !turns?.workflowReady(ctx)) return this.aborted();
-        const evidence = rangeReady ? request.semantic : { ...request.semantic, workflowRange: undefined };
-        semantic = this.deps.rules.review(sessionId, request.cwd, evidence, selector, root);
+        semantic = this.deps.rules.review(sessionId, request.cwd, request.semantic, selector, root);
         if (semantic.match) {
           const match = semantic.match;
           const rules = this.deps.rules;

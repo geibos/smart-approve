@@ -26,7 +26,7 @@ export interface ExtensionAPI {
     handler: (event: ToolResultEvent, ctx: ExtensionCtx) => Promise<void | ToolResultEventPatch>,
   ): void;
   on(
-    event: "input" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
+    event: "input" | "session_tree" | "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,
   ): void;
   /** Register a slash command callable from the TUI/RPC host. */
@@ -172,6 +172,7 @@ export interface ExtensionCtx {
   };
   /** Live session model exposed by either host; `@current` resolves through it. */
   model?: Model<Api>;
+  hasPendingMessages?: () => boolean;
   sessionManager?: {
     getLeafId?: () => string | null;
     getEntry?: (id: string) => { id: string; parentId: string | null; type: string; message?: { role?: string } } | undefined;

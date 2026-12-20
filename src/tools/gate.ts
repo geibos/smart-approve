@@ -167,6 +167,9 @@ export abstract class ToolGate {
     const key = this.buildKey(subject, params);
     const scopedKey = writes.length ? JSON.stringify([key, writes.map(write => write.paths)]) : key;
     const session = sessionIdOf(ctx);
+    // Retire stale ranges before starting the current review, so the caller
+    // can still choose an ordinary one-shot or exact approval.
+    const rangeReady = plain && direct?.workflowRange && this.deps.lifetimes?.workflowReady(ctx);
     const pending = this.deps.lifetimes?.pending(session);
     const outcome = await this.approval.decide(
       {
@@ -180,7 +183,7 @@ export abstract class ToolGate {
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {
           form: direct.form, scope: direct.scope, operations: direct.operations,
-          workflowRange: plain && direct.workflowRange
+          workflowRange: rangeReady && direct.workflowRange
             ? { ...direct.workflowRange, hostTimeout: timeout } : undefined,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,

@@ -72,20 +72,28 @@ export class SessionLifetimes {
         if (!cursor || seen.has(cursor)) throw new Error();
         seen.add(cursor);
         const entry = sm.getEntry(cursor);
-        if (!entry || entry.id !== cursor || entry.type !== "message" || !entry.message?.role) throw new Error();
+        if (!entry || entry.id !== cursor) throw new Error();
+        cursor = entry.parentId;
+        // OMP inserts metadata and a prelude before the first user message.
+        // These entries only link the chain. They never satisfy an input.
+        if (entry.type === "custom" || entry.type === "custom_message") continue;
+        if (entry.type !== "message" || !entry.message?.role) throw new Error();
         if (entry.message.role === "user") {
           if (!remaining) throw new Error();
           remaining--;
         }
-        cursor = entry.parentId;
+      }
+      // Direct SDK steer/followUp can queue a message without emitting input.
+      // A pending queue must never leave a previously usable range live.
+      if (ctx.hasPendingMessages?.()) {
+        if (!turn.waiting) this.invalidateTurn(id);
+        return false;
       }
       turn.leaf = leaf;
       turn.waiting = remaining;
       return remaining === 0;
     } catch {
-      this.expire(id);
-      this.turns.delete(id);
-      turn.pending.abort();
+      this.invalidateTurn(id);
       return false;
     }
   }
@@ -96,9 +104,15 @@ export class SessionLifetimes {
     return controller.signal;
   }
 
-  end(id?: string): void {
-    this.turns.get(id)?.pending.abort();
+  invalidateTurn(id?: string): void {
+    const turn = this.turns.get(id);
     this.turns.delete(id);
+    if (id) this.expire?.(id);
+    turn?.pending.abort();
+  }
+
+  end(id?: string): void {
+    this.invalidateTurn(id);
     this.active.get(id)?.abort();
     this.active.delete(id);
   }

@@ -1524,3 +1524,22 @@ test("the rules command shows the confirmed pipeline range and keeps reviewer ad
     assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve-rules.json")), false);
   });
 });
+
+test("tree navigation and compaction expire ranges even if the original leaf returns", async () => {
+  for (const event of ["session_tree", "session_compact"]) {
+    await withTemporaryHome(async home => {
+      const h = await setup(home);
+      const branch = testBranch();
+      Object.assign(h.ctx.sessionManager!, branch);
+      await h.host.handlers.get("input")![0]({}, h.ctx);
+      branch.append();
+      h.ctx.ui.select = async () => t.workflowAllow(50);
+      const count = (n: number) => h.run(`ssh ops@node-a.invalid 'docker logs --tail ${n} web | wc -l'`);
+      await count(50);
+      await h.host.handlers.get(event)![0]({}, h.ctx);
+      h.ctx.ui.select = async () => t.deny;
+      assert.ok((await count(10)).isError);
+      assert.equal(h.host.delegated.length, 1);
+    });
+  }
+});

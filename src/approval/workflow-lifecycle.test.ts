@@ -496,3 +496,66 @@ test("revoking the newly saved range before dispatch also stops its first call",
     assert.deepEqual(rules.managed("first", root), []);
   });
 });
+
+test("OMP startup entries link the branch but never count as user input", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t } = setup(home);
+    const chain = [
+      { id: "a", parentId: null, type: "custom" },
+      { id: "b", parentId: "a", type: "custom_message" },
+      { id: "c", parentId: "b", type: "message", message: { role: "user" } },
+    ];
+    let leaf = "b";
+    Object.assign(h.ctx.sessionManager!, {
+      getLeafId: () => leaf,
+      getEntry: (id: string) => chain.find(entry => entry.id === id),
+    });
+    h.selectResult = t.deny;
+    await submit(50);
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
+    leaf = "c";
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    h.selectResult = t.deny;
+    await submit(10);
+    assert.equal(h.calls.delegate, 2);
+    assert.equal(h.calls.analyze, 2);
+  });
+});
+
+test("SDK queue without input retires the range even if the message is withdrawn", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t, rules, root } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    const [grant] = rules.managed("first", root);
+    h.ctx.hasPendingMessages = () => true;
+    h.selectResult = t.onceAllow;
+    await submit(10);
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(10)));
+    assert.deepEqual(rules.managed("first", root), []);
+    h.ctx.hasPendingMessages = () => false;
+    h.selectResult = t.deny;
+    assert.ok((await submit(10)).isError);
+    assert.equal(grant.uses, 0);
+    assert.equal(h.calls.delegate, 2);
+  });
+});
+
+test("queue changes during a pipeline dialog or before dispatch discard approval", async () => {
+  for (const stage of ["dialog", "dispatch"]) {
+    await withTemporaryHome(async home => {
+      const { h, submit, t, rules, root } = setup(home);
+      let pending = false;
+      h.ctx.hasPendingMessages = () => pending;
+      h.ctx.ui.select = async () => {
+        pending = stage === "dialog";
+        return t.workflowAllow(50);
+      };
+      h.ctx.ui.notify = () => { pending = true; };
+      assert.deepEqual((await submit(50)).details, { aborted: true });
+      assert.equal(h.calls.delegate, 0);
+      assert.deepEqual(rules.managed("first", root), []);
+    });
+  }
+});
