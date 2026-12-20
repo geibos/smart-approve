@@ -596,7 +596,7 @@ test("a host without queue visibility can still approve once but cannot offer a 
   });
 });
 
-for (const stage of ["queued", "delivered", "unreadable"] as const) {
+for (const stage of ["queued", "delivered", "history", "unreadable"] as const) {
   test(`ordinary late session choices cannot release parallel calls when input is ${stage}`, async () => {
     await withTemporaryHome(async home => {
       const { h, lifetime, branch, t } = setup(home);
@@ -611,6 +611,7 @@ for (const stage of ["queued", "delivered", "unreadable"] as const) {
       const first = call();
       await opened.promise;
       const calls = [first, call(), call()];
+      if (stage === "history") branch.append();
       if (stage === "queued") h.ctx.hasPendingMessages = () => true;
       if (stage === "unreadable") h.ctx.hasPendingMessages = () => { throw new Error("queue lost"); };
       if (stage === "delivered") {
@@ -628,6 +629,52 @@ for (const stage of ["queued", "delivered", "unreadable"] as const) {
     });
   });
 }
+
+test("history alone cancels in-flight exact and scope matches without revoking session permissions", async () => {
+  await withTemporaryHome(async home => {
+    const { h, branch, rules, root, t } = setup(home);
+    const gate = new BashToolGate(h.deps);
+    const exact = { command: "ssh ops@node-a.invalid 'docker ps'" };
+    const scoped = { command: "ssh ops@node-a.invalid 'docker logs --tail 50 web'" };
+    h.selectResult = t.exactSession;
+    await run(BashToolGate, h, exact);
+    h.selectResult = t.similarAllow;
+    await run(BashToolGate, h, scoped);
+    const [grant] = rules.managed("first", root);
+    const pending = await Promise.all([exact, scoped].map(input => gate.authorize(input, undefined, h.ctx)));
+    branch.append();
+    branch.append("assistant");
+    for (const decision of pending) {
+      assert.ok(decision.allowed);
+      assert.deepEqual(decision.commit?.()?.details, { aborted: true });
+    }
+    assert.equal(grant.uses, 0);
+    h.selectResult = t.deny;
+    for (const input of [exact, scoped]) assert.ok(!(await run(BashToolGate, h, input)).isError);
+    assert.equal(grant.uses, 1);
+    assert.equal(h.calls.analyze, 2);
+  });
+});
+
+test("automatic decisions track user history without requiring a workflow grant or input event", async () => {
+  await withTemporaryHome(async home => {
+    const { h, branch, lifetime } = setup(home);
+    lifetime.invalidateTurn("first");
+    h.deps.config.mode = "auto";
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow" });
+    const gate = new BashToolGate(h.deps);
+    const authorize = () => gate.authorize({ command: "ssh ops@node-a.invalid 'docker ps'" }, undefined, h.ctx);
+    const current = await authorize();
+    assert.ok(current.allowed);
+    branch.append("assistant");
+    branch.append("toolResult");
+    assert.equal(current.commit?.(), undefined);
+    const old = await authorize();
+    assert.ok(old.allowed);
+    branch.append();
+    assert.deepEqual(old.commit?.()?.details, { aborted: true });
+  });
+});
 
 test("a queue change after model review invalidates an automatic allow before dispatch", async () => {
   await withTemporaryHome(async home => {

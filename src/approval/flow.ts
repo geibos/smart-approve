@@ -22,7 +22,7 @@ import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
 import type { ChatReview } from "../models/reviewer";
 import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
-import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
+import { reviewSignal, sessionIdOf, watchReviewHistory, type SessionLifetimes } from "../runtime/session";
 import type { SmartApproveConfig } from "../runtime/config";
 import { reviewPlan, usesModel, type AutoDecisionPolicy, type NoUIReason, type PolicyDecision } from "./policy";
 import type { LoggerLike } from "../runtime/logger";
@@ -158,8 +158,13 @@ export class ApprovalFlow {
     // A direct SDK enqueue may precede message_start and skip input entirely.
     let initiallyQueued: boolean | undefined;
     try { initiallyQueued = ctx.hasPendingMessages?.(); } catch { return this.aborted(); }
+    const historyChanged = watchReviewHistory(ctx);
     const stale = () => {
       if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return true;
+      if (historyChanged()) {
+        turns?.invalidateTurn(sessionId);
+        return true;
+      }
       try {
         if (initiallyQueued !== false || ctx.hasPendingMessages?.() === false) return false;
       } catch { /* lost queue visibility */ }

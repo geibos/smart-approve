@@ -20,6 +20,45 @@ function leafOf(ctx: ExtensionCtx): string | null | undefined {
   } catch { /* No verifiable branch. */ }
 }
 
+function appendedUser(ctx: ExtensionCtx, previous: string | null, leaf: string | null): boolean {
+  const sm = ctx.sessionManager;
+  if (!sm?.getEntry || (previous && sm.getEntry(previous)?.id !== previous)) throw new Error();
+  let cursor = leaf;
+  const seen = new Set<string>();
+  let linked = false;
+  while (cursor !== previous) {
+    if (!cursor || seen.has(cursor)) throw new Error();
+    seen.add(cursor);
+    const entry = sm.getEntry(cursor);
+    if (!entry || entry.id !== cursor) throw new Error();
+    cursor = entry.parentId;
+    // OMP inserts metadata and a prelude before the first user message.
+    // These entries only link the chain. They never satisfy an input.
+    if (entry.type === "custom" || entry.type === "custom_message") continue;
+    if (entry.type !== "message" || !entry.message?.role) throw new Error();
+    if (entry.message.role === "user") linked = true;
+  }
+  return linked;
+}
+
+// Each in-flight decision has its own cursor, even when no input hook ran.
+// Hosts without branch access still have cancellation and queue checks.
+export function watchReviewHistory(ctx: ExtensionCtx): () => boolean {
+  let previous = leafOf(ctx);
+  return () => {
+    if (previous === undefined) return false;
+    const leaf = leafOf(ctx);
+    if (leaf === previous) return false;
+    try {
+      if (leaf === undefined || appendedUser(ctx, previous, leaf)) return true;
+      previous = leaf;
+      return false;
+    } catch {
+      return true;
+    }
+  };
+}
+
 /** An approval belongs to both the current call and the current session. */
 export function reviewSignal(...signals: (AbortSignal | undefined)[]): AbortSignal | undefined {
   const active = [...new Set(signals.filter((s): s is AbortSignal => !!s))];
@@ -58,34 +97,16 @@ export class SessionLifetimes {
     const id = sessionIdOf(ctx);
     const turn = id && this.turns.get(id);
     if (!this.expire || !id || !turn || turn.leaf === undefined) return false;
-    const sm = ctx.sessionManager;
     const leaf = leafOf(ctx);
     try {
-      if (leaf === undefined || !sm?.getEntry) throw new Error();
-      if (turn.leaf && sm.getEntry(turn.leaf)?.id !== turn.leaf) throw new Error();
+      if (leaf === undefined) throw new Error();
       // The host owns queue state. A missing signal cannot establish an empty queue.
       if (ctx.hasPendingMessages?.() !== false) {
         if (turn.ready) this.invalidateTurn(id);
         return false;
       }
-      let cursor = leaf;
-      const seen = new Set<string>();
-      let linked = false;
-      while (cursor !== turn.leaf) {
-        if (!cursor || seen.has(cursor)) throw new Error();
-        seen.add(cursor);
-        const entry = sm.getEntry(cursor);
-        if (!entry || entry.id !== cursor) throw new Error();
-        cursor = entry.parentId;
-        // OMP inserts metadata and a prelude before the first user message.
-        // These entries only link the chain. They never satisfy an input.
-        if (entry.type === "custom" || entry.type === "custom_message") continue;
-        if (entry.type !== "message" || !entry.message?.role) throw new Error();
-        if (entry.message.role === "user") {
-          if (turn.ready) throw new Error();
-          linked = true;
-        }
-      }
+      const linked = appendedUser(ctx, turn.leaf, leaf);
+      if (turn.ready && linked) throw new Error();
       turn.leaf = leaf;
       turn.ready ||= linked;
       return turn.ready;
