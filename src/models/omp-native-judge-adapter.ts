@@ -64,8 +64,8 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     let model: Model<Api> | undefined;
     try {
       model = registry.find(selected.provider, selected.modelId);
-    } catch (e) {
-      this.logger.log(`OMP model lookup failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("OMP model lookup failed");
       return { matched: false };
     }
     if (!model) return { matched: false };
@@ -82,8 +82,8 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     let support: OmpNativeJudgmentSupport | null;
     try {
       support = await this.supportLoader();
-    } catch (e) {
-      this.logger.log(`OMP native judgment API load failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("OMP native judgment API load failed");
       support = null;
     }
 
@@ -91,8 +91,8 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
     try {
       if (support?.isJudgmentApi) nativeApi = support.isJudgmentApi(model.api);
       else if (!nativeApi) nativeApi = Object.hasOwn(KNOWN_JUDGMENT_APIS, model.api);
-    } catch (e) {
-      this.logger.log(`OMP native judgment API lookup failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("OMP native judgment API lookup failed");
       return isJudgeModel ? { matched: true, analysis: null } : { matched: false };
     }
     if (!nativeApi) return { matched: false };
@@ -104,7 +104,7 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
       model = live;
     }
     if (!support?.createNativeJudge) {
-      this.logger.log(`OMP judgment model ${selected.provider}/${selected.modelId} has no native factory`);
+      this.logger.log("OMP judgment model has no native factory");
       return { matched: true, analysis: null };
     }
 
@@ -122,8 +122,8 @@ export class OmpNativeJudgeDecisionAdapter extends NativeDecisionAdapter {
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("OMP native judge returned no valid analysis");
       return { matched: true, analysis };
-    } catch (e) {
-      this.logger.log(`OMP native judgment failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("OMP native judgment failed");
       return { matched: true, analysis: null };
     }
   }

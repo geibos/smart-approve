@@ -21,7 +21,12 @@ export class BashToolGate extends ToolGate {
     "ssh call with the known literal destination and a quoted, static remote command. " +
     "Session rules cannot bind a shell variable as the destination. " +
     "Prefer separate calls for repeated independent reads when safe. Keep dependent pipelines " +
-    "and conditional steps together. Never split a command to avoid review.";
+    "and conditional steps together. Never split a command to avoid review." +
+    (this.deps.config.personalDiagnostics
+      ? " Use the configured SSH alias and login. For simple reads avoid script wrappers. " +
+        "For benchmark series, stop if cd fails (cd /path || exit 1); for new reports use a unique name, " +
+        "umask 077 and set -C with > rather than tee, which can overwrite an existing report."
+      : "");
   protected readonly rememberScope = "both" as const;
   protected get strict(): boolean | undefined { return true; }
 

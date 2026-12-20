@@ -687,7 +687,7 @@ test("auto-only consults the model only when its verdict can decide the operatio
           const h = makeHarness({ mode, llmAnalysis: "auto-only", autoInHeadless }, { hasUI });
           const command = critical ? "sudo id" : "git push -f origin feature";
           let reads = 0;
-          h.deps.contextGatherer.gather = () => ++reads;
+          h.deps.contextGatherer.gather = () => { reads++; return null; };
           await run(BashToolGate, h, { command });
           const consult = mode === "auto" && !critical && (hasUI || autoInHeadless);
           const scenario = JSON.stringify({ mode, hasUI, autoInHeadless, critical });

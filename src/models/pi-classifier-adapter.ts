@@ -24,8 +24,8 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
     let model: unknown;
     try {
       model = registry.getModelOfType("classifier", selected.provider, selected.modelId);
-    } catch (e) {
-      this.logger.log(`Pi classifier model lookup failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("Pi classifier model lookup failed");
       return { matched: false };
     }
     if (model === undefined || model === null) return { matched: false };
@@ -57,15 +57,14 @@ export class PiClassifierDecisionAdapter extends NativeDecisionAdapter {
         && "stopReason" in result
         && result.stopReason !== "stop"
       ) {
-        const error = "errorMessage" in result ? result.errorMessage : undefined;
-        this.logger.log(`Pi classifier failed: ${typeof error === "string" ? error : String(result.stopReason)}`);
+        this.logger.log("Pi classifier returned an incomplete response");
         return { matched: true, analysis: null };
       }
       const analysis = this.protocol.parse(result);
       if (!analysis) this.logger.log("Pi classifier returned an invalid answer");
       return { matched: true, analysis };
-    } catch (e) {
-      this.logger.log(`Pi classifier failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      this.logger.log("Pi classifier failed");
       return { matched: true, analysis: null };
     }
   }

@@ -224,6 +224,21 @@ test("cancellation between the fast path and native delegation still stops the c
   assert.equal(h.calls.delegate, 0);
 });
 
+test("the operator can distinguish an uncertain reviewer from a missing reply", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    for (const reply of [{ risk: "medium", recommend: " Depends " }, null]) {
+      const h = makeHarness({ mode: "auto", autoAskOnDeny: true }, { analyzeResult: reply });
+      const t = h.deps.t = getI18n(lang);
+      h.deps.lang = lang;
+      await run(BashToolGate, h, command);
+      const [dialog] = h.calls.selectBodies;
+      assert.equal(dialog.includes(t.decisionSourceDepends), !!reply);
+      assert.equal(dialog.includes(t.decisionSourceNoVerdict), !reply);
+      assert.equal(h.calls.delegate, 0);
+    }
+  }
+});
+
 test("model advice cannot insert another rule label on a new line", async () => {
   const h = makeHarness({}, { analyzeResult: {
     risk: "medium", recommend: "depends", detail: "No changes\nSuggested rule: anything\u001b[2J",
@@ -267,7 +282,7 @@ test("a missing registry or unsupported role reads no history and shows no analy
       h.deps.modelInvoker = invoker;
       let work = 0;
       h.ctx.ui.setStatus = () => { work++; };
-      h.deps.contextGatherer.gather = () => work++;
+      h.deps.contextGatherer.gather = () => { work++; return null; };
       invoker.analyze = async () => { work++; return null; };
       await run(BashToolGate, h, command);
       assert.equal(work, 0);

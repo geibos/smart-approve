@@ -1,6 +1,7 @@
 import { reviewPlan, usesModel } from "../approval/policy";
 import { DIALOG, inReviewTurn } from "../approval/queue";
 import { waitForDialog } from "../approval/dialog";
+import { diagnosticsFor } from "../approval/diagnostics";
 import type { SemanticRules } from "../approval/semantic";
 import type { I18n } from "../i18n";
 import { unsupportedRole } from "../models/reviewer";
@@ -13,7 +14,7 @@ import { reviewSignal, sessionIdOf, type SessionLifetimes } from "./session";
 const ACTIONS = [
   "status", "interactive", "auto", "on", "off", "on --persist", "off --persist",
   "analysis auto-only", "analysis on", "analysis off", "model @current",
-  "rules", "suggestions", "promote", "edit", "revoke",
+  "rules", "suggestions", "promote", "edit", "revoke", "diagnostics",
 ];
 
 /** The slash command and status bar share the same session-local state. */
@@ -123,6 +124,8 @@ export class ApprovalCommand {
       if (!ok) ctx.ui.notify?.(this.t.saveFailed, "warning");
     } else if (arg === "rules" || arg === "suggestions" || rule) {
       await handleRuleCommand(ctx, this.t, this.rules, this.lifetimes, this.configStore, rule?.[1] ?? arg, rule?.[2]);
+    } else if (arg === "diagnostics") {
+      ctx.ui.notify?.(diagnosticsFor(this.lifetimes.signal(sessionId)).summary(this.t), "info");
     } else if (arg === "status") {
       const status = this.modeManager.status(sessionId);
       const hint = this.configWarning() ?? this.modelHint(ctx);

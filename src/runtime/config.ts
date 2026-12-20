@@ -12,6 +12,8 @@ import * as os from "node:os";
 import type { ExtensionAPI } from "../types";
 import type { LoggerLike } from "./logger";
 import { DEFAULT_PROTECTED_PATHS } from "../analysis/paths";
+import type { PersonalDiagnostics } from "../approval/personal";
+import { explicitTarget } from "../approval/ssh-trust";
 
 export type ModelAnalysis = boolean | "auto-only";
 export type ReviewChange = { model: string } | { llmAnalysis: ModelAnalysis };
@@ -29,6 +31,7 @@ export interface SmartApproveConfig {
   autoBlockRisk: AutoBlockRisk;
   /** Auto mode: ask the operator instead of blocking on a model-based denial when a UI is available. */
   autoAskOnDeny: boolean;
+  personalDiagnostics?: PersonalDiagnostics;
   /** Auto mode: legacy compatibility key for LLM-chain failure behavior.
    *  The unified approval flow no longer auto-allows operations without a
    *  usable verdict: a UI session asks the user, and a headless session
@@ -144,7 +147,19 @@ function mergeConfig(raw: Record<string, unknown>, issues: string[]): SmartAppro
     if (typeof raw.model === "string" && validSelector(raw.model.trim())) config.model = raw.model.trim();
     else issues.push("model");
   }
+  if ("personalDiagnostics" in raw) {
+    const policy = raw.personalDiagnostics;
+    if (isObject(policy) && typeof policy.local === "boolean" && typeof policy.sshConfig === "boolean" &&
+        typeof policy.sudoDocker === "boolean" && Array.isArray(policy.sshTargets) &&
+        (policy.apiReads === undefined || typeof policy.apiReads === "boolean") && policy.sshTargets.every(explicitTarget)) {
+      config.personalDiagnostics = {
+        local: policy.local, sshConfig: policy.sshConfig, sudoDocker: policy.sudoDocker, sshTargets: policy.sshTargets,
+        ...(policy.apiReads === undefined ? {} : { apiReads: policy.apiReads }),
+      };
+    } else issues.push("personalDiagnostics");
+  }
   if (issues.length) {
+    delete config.personalDiagnostics;
     config.llmAnalysis = false;
     config.rememberDecisions = false;
   }

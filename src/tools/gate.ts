@@ -26,6 +26,8 @@ import { describePath, type PathMatcher } from "../analysis/write-scope";
 import type { ApprovalDeps } from "../approval/flow";
 import { ApprovalFlow, cancelledResult } from "../approval/flow";
 import { inspectCommand } from "../approval/semantic-scope";
+import { personalReview } from "../approval/personal";
+import { needsTaskReview } from "../approval/task-restrictions";
 import { reviewSignal, sessionIdOf } from "../runtime/session";
 
 export type {
@@ -38,6 +40,7 @@ export type {
 export interface GateDeps extends ApprovalDeps {
   isEnabled?: (ctx: ExtensionCtx) => boolean;
   protectedPathMatcher?: PathMatcher;
+  sshAccountHome?: () => string;
   /** Live host tool inventory.  Eval uses it to recognize nested MCP calls
    *  and MCP namespace globals; read lazily because MCP tools connect after
    *  session start. */
@@ -134,12 +137,11 @@ export abstract class ToolGate {
     if (signal?.aborted || ctx.signal?.aborted) return { allowed: false, result: cancelledResult() };
     if (!(this.deps.isEnabled?.(ctx) ?? this.deps.config.enabled)) return { allowed: true };
 
-    const { logger, lang } = this.deps;
+    const { config, lang } = this.deps;
     const subject = this.extractSubject(params);
     if (!subject.trim()) return { allowed: true };
 
     const effectiveCwd = this.resolveCwd(params, ctx);
-    logger.log(`${this.toolName}: cwd=${effectiveCwd} hasUI=${ctx.hasUI}`);
 
     const analysis = this.analyze(subject, params, ctx);
     if (!analysis.behaviors.length && !analysis.requiresUserApproval && !this.deps.config.reviewAll) {
@@ -159,7 +161,18 @@ export abstract class ToolGate {
     const inspection = this.toolName === "bash" && !analysis.requiresUserApproval
       ? inspectCommand(subject, effectiveCwd, ctx.cwd) : undefined;
     const direct = origin === "tool" && !named && !writes.length ? inspection : undefined;
-    const danger = inspection?.critical ?? analysis;
+    const personal = this.toolName === "bash" && origin === "tool" && !named && ctx.hasUI === true &&
+      config.mode === "auto" && config.personalDiagnostics && !writes.length
+      ? personalReview(subject, params, config.personalDiagnostics, analysis, inspection?.critical, this.deps.sshAccountHome)
+      : undefined;
+    if (personal?.grant) {
+      if (config.reviewAll) delete personal.grant;
+      else {
+        personal.context = config.contextMaxChars > 0 ? this.deps.contextGatherer.gather(ctx, config.contextMaxChars) : null;
+        if (needsTaskReview(personal.context)) delete personal.grant;
+      }
+    }
+    const danger = personal?.critical ?? inspection?.critical ?? analysis;
     const emptyLabels = danger.labels.length === 0;
     const label = danger.labels[0]?.[lang] || danger.labels[0]?.en
       || (this.deps.config.reviewAll ? this.deps.t.reviewAllLabel : "danger");
@@ -181,6 +194,8 @@ export abstract class ToolGate {
         writes,
         promptSubjectLabel: this.promptSubjectLabel(),
         displaySubject: evidence,
+        personal,
+        service: named || origin === "proc",
         scopeExclusion: direct?.reason,
         semantic: direct?.scope && direct.form ? {
           form: direct.form, scope: direct.scope, operations: direct.operations,
@@ -188,12 +203,17 @@ export abstract class ToolGate {
             ? { ...direct.workflowRange, hostTimeout: timeout } : undefined,
         } : undefined,
         cwdUnchanged: () => this.resolveCwd(params, ctx) === effectiveCwd,
-        behaviorLabels: danger.labels.map((item) => item[lang] || item.en),
+        behaviorLabels: danger.labels.map((item, i) => {
+          if (personal && danger.behaviors[i] === "auto-approve-denied") {
+            return lang === "zh" ? "命令需要风险评估" : "Shell operation requires assessment";
+          }
+          return item[lang] || item.en;
+        }),
         title,
         grants: analysis.memoryEligible === false ? [] : [scopedKey],
         cwd: effectiveCwd,
         rememberScope: this.rememberScope,
-        manualReview: danger.requiresUserApproval ? "critical" : undefined,
+        manualReview: danger.requiresUserApproval && !personal?.grant ? "critical" : undefined,
       },
       ctx,
       signal,
@@ -211,9 +231,9 @@ export abstract class ToolGate {
     signal = reviewSignal(signal, ctx.signal, this.deps.lifetimes?.signal(sessionIdOf(ctx)));
     const authorization = await this.authorize(params, signal, ctx);
     if (!authorization.allowed) return authorization.result;
-    if (signal?.aborted) return cancelledResult();
     const stopped = authorization.commit?.();
     if (stopped) return stopped;
+    if (signal?.aborted) return cancelledResult();
     if (!this.extractSubject(params).trim()) {
       this.deps.logger.log(`${this.toolName}: empty subject, passing through`);
       return this.onEmpty(params, signal, onUpdate, ctx);

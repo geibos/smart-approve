@@ -55,7 +55,7 @@ An automatic verdict can decide a call only when the review starts and finishes 
 
 For direct writes to protected files, a path alone cannot authorize a change. An existing human grant still applies. Otherwise the default is to ask you or block without a UI. [Sharing the proposed change](#4-protected-paths-and-eval-file-writes) makes ordinary protected writes eligible for automatic decisions.
 
-Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. Only an explicit exact grant can satisfy that requirement without a new prompt. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
+Recursive deletes outside the session root and outside temp/cache directories, privilege escalation, sensitive working directories, writes to system-sensitive files/devices, system-path permission changes, and `/etc/shadow`/`/etc/sudoers` references in Bash commands or spawned Eval arguments require human authorization in every mode. An explicit exact grant can satisfy that requirement without a new prompt. This fork also supports a narrow opt-in [Docker read permission](#personal-diagnostics-in-auto) for foreground Bash. Other flagged calls such as ordinary `curl` requests follow the mode policy above.
 
 Headless/subagent sessions cannot use semantic rules. After exact grants are checked, interactive mode blocks flagged operations without a UI. Auto mode requires `autoInHeadless` and a valid verdict for ordinary calls. Unapproved critical operations always block without a UI.
 
@@ -70,6 +70,7 @@ Use the host's command menu for argument completion. Mode, model and analysis ch
 /smart-approve off --persist # also disable review by default (interactive confirmation required)
 /smart-approve on --persist  # also enable review by default
 /smart-approve status        # inspect the active profile and coverage
+/smart-approve diagnostics   # Bash review counters and the last five outcomes for this session
 /smart-approve rules         # session, current project and global rules with usage
 /smart-approve suggestions   # review recurring activities for this project and model
 /smart-approve promote r1    # save a session rule for a project or all projects
@@ -274,6 +275,29 @@ Keep independent reads in separate calls when possible. Two grants for `docker p
 
 Auto mode checks exact grants and skips scope lookup. Scopes require interactive mode, decision memory, a public session ID, a resolvable workspace and a selection UI. Only directly reviewed Bash calls qualify. Loops, redirects, heredocs, substitutions, mixed local and remote calls, unresolved directories and unsupported SSH options fall back to ordinary review. Mandatory reviews, Eval, named services, service input and protected file operations cannot use these scopes.
 
+#### Personal diagnostics in Auto
+
+This fork offers a separate standing permission for foreground Bash with a UI. It is off unless you add `personalDiagnostics` to the active profile. For example:
+
+```json
+{
+  "mode": "auto",
+  "personalDiagnostics": {
+    "local": true,
+    "sshConfig": true,
+    "sshTargets": [],
+    "sudoDocker": false,
+    "apiReads": false
+  }
+}
+```
+
+The first four fields are required. `sshTargets` accepts exact `user@host` strings. `sshConfig` accepts literal host aliases from a private SSH config, not wildcard entries, different login names or arbitrary ports. Only complete diagnostic operations qualify, including checked filters, static SSH commands and supported quoted heredocs. A foreground notification alone does not make a job a background job. Services, PTYs, background launches and `proc` input do not inherit the permission. `reviewAll` disables this shortcut. Missing or truncated context and recognized restrictions send reads to ordinary review.
+
+`sudoDocker` permits only container listings, selected status fields, a local image ID and bounded logs (1–200 lines), never general `sudo`. Logs may contain sensitive data. `apiReads` alongside `local` permits selected GitLab metadata GETs and Jira, Confluence and `agents` memory lookups through configured clients. File inputs, client address overrides, uploads and unrecognized filters do not qualify.
+
+`/smart-approve diagnostics` counts reviewed Bash calls, not every shell invocation. `personal` counts standing reads. `matched` counts scope matches at review, `reused` successful uses at dispatch. The log pairs a random `run` tag with a per-session `seq`. `benchmark=repeat` marks a previous human confirmation in the same user turn for the same SSH route, directory, Python launcher and script path. It is evidence for review, not a grant. Parameters, time limits and script contents can change. Use a fresh file and stop if `cd` fails, for example `ssh alias 'cd /opt/bench || exit 1; set -C; umask 077; python3 bench.py > sample-8.jsonl'`.
+
 #### Saving a rule across sessions
 
 Use `/smart-approve rules` to see IDs, scopes, notes, model selectors and usage since load. Related read operations appear together but retain separate grants. Use `/smart-approve revoke r1` to remove one. Switching, branching, clearing or ending the session discards its session grants.
@@ -305,7 +329,7 @@ The active profile stores confirmed notes, command fingerprints, variable constr
 
 These operations need a human decision. When `llmAnalysis` is `true` the dialog includes model advice. A headless session blocks because nobody can confirm. Bash rules apply to command text; Eval launch/payload rules apply when process-spawn intent is detected.
 
-- Privilege escalation (`sudo`, `doas`)
+- Privilege escalation (`sudo`, `doas`), except the explicitly configured `personalDiagnostics.sudoDocker` reads described above
 - Recursive force delete (`rm -rf` variants, including `rm -r -f` and long forms) when any target is outside the session root and outside temp/cache dirs. Literal paths strictly inside the session root are reviewable; literal paths strictly inside `/tmp`, `/var/tmp`, `/var/folders`, `~/.cache`, `~/Library/Caches`, and package-manager caches stay zero-interruption. The session root itself, temp roots, globs, variables, `..` escapes, and symlinks resolving outside remain critical
 - System-path `chmod` / `chown`, and `dd` to a device or system path
 - Sensitive working directories outside the session root (`/etc`, `/usr`, `/var`, `/bin`, `/sbin`, `/boot`, `/Library`, `/System`, `/private`, `~/.ssh`, `~/.gnupg`)
@@ -392,7 +416,8 @@ The legacy `coverage.hub` key is ignored. `autoFallback` is a legacy key: it is 
 | `llmAnalysis` | `true` | `true` includes advice for human decisions. `"auto-only"` consults a model only when it can decide. `false` keeps all review local. A missing verdict still requires confirmation or blocks without a UI |
 | `rememberDecisions` | `true` | Whether to offer remember options in the dialog |
 | `shareProtectedContent` | `false` | Share proposed edits and allow history excerpts. Required for new automatic approvals of direct protected writes |
-| `contextMaxChars` | `3000` | Total excerpt budget, in priority order: latest user message, original task if different (up to 1,000 characters each), then up to two assistant messages since the latest user message. Zero skips history for all reviews |
+| `contextMaxChars` | `3000` | Excerpt budget: current user request, previous and original user instructions, then up to two assistant messages since the latest request. Zero skips history and disables personal read shortcuts |
+| `personalDiagnostics` | absent | Optional [personal Auto reads](#personal-diagnostics-in-auto). No change to interactive scope checks |
 | `analysisTimeoutMs` | OMP `25000`, Pi `30000` | Total review budget, including lookup and authentication. `0` disables the plugin timeout. |
 | `model` | `@tiny` | OMP role, exact `provider/model-id`, or `@current`. Pi requires an exact ID or `@current`. |
 

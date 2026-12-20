@@ -77,7 +77,7 @@ test("status reports enabled protection surfaces without legacy Hub coverage", (
   assert.match(status, /reviewAll: false/);
   assert.match(status, /coverage: bash=true eval=false proc-input=false protected-paths=direct-tools/);
   assert.match(status, /eval-scope: current cell only/);
-  assert.doesNotMatch(status, /autoFallback/);
+  assert.doesNotMatch(status, /autoFallback|personalDiagnostics/);
   assert.match(status, /model: @tiny/);
   assert.match(status, /contextMaxChars: 3000/);
   assert.match(status, /shareProtectedContent: false/);
@@ -85,6 +85,20 @@ test("status reports enabled protection surfaces without legacy Hub coverage", (
   assert.match(status, /autoInHeadless: false \(valid model verdicts only/);
   assert.doesNotMatch(status, /hub=/i);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("status shows personal policy flags and target count without disclosing SSH accounts or hosts", t => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const personalDiagnostics = { local: true, sshConfig: false, sshTargets: ["operator@db.invalid"], sudoDocker: true };
+  fs.writeFileSync(path.join(dir, "smart-approve.json"), JSON.stringify({ personalDiagnostics, reviewAll: true }));
+  const { manager } = makeManager(dir);
+  assert.match(manager.status(), /personalDiagnostics: inactive/);
+  manager.setMode("auto");
+  const status = manager.status();
+  assert.match(status, /reviewAll: true/);
+  assert.match(status, /personalDiagnostics: auto local=true sshConfig=false explicit=1 sudoDockerReads=true apiReads=false/);
+  assert.doesNotMatch(status, /operator|db\.invalid/);
 });
 
 test("status distinguishes shell-only proc input when Eval coverage is disabled", () => {

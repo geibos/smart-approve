@@ -8,7 +8,7 @@ test("direct protected writes omit change bodies and skip history by default", a
   const h = makeHarness();
   let reads = 0;
   const prompts: string[] = [];
-  h.deps.contextGatherer.gather = () => ++reads;
+  h.deps.contextGatherer.gather = () => { reads++; return null; };
   h.deps.contextGatherer.format = () => "conversation fixture";
   h.deps.modelInvoker.analyze = async (subject, _, __, context) => {
     prompts.push(subject + context);

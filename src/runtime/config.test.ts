@@ -30,6 +30,31 @@ test("missing config uses defaults while unreadable JSON cannot start a model or
   }
 });
 
+test("personal reads require an intact explicit policy and cannot be partially enabled on a bad config", t => {
+  const load = profile(t);
+  const policy = { local: true, sshConfig: true, sshTargets: ["ops@db.invalid"], sudoDocker: true, apiReads: true };
+  assert.equal(load().config.personalDiagnostics, undefined);
+  const store = load(JSON.stringify({ personalDiagnostics: policy, reviewAll: true }));
+  assert.deepEqual(store.config.personalDiagnostics, policy);
+  assert.ok(store.persist({ mode: "auto" }));
+  const saved = load().config;
+  assert.deepEqual(saved.personalDiagnostics, policy);
+  assert.equal(saved.reviewAll, true);
+  for (const invalid of [null, true, {}, { ...policy, sudoDocker: "true" }, { ...policy, local: 1 },
+    { ...policy, sshConfig: null }, { ...policy, apiReads: "true" }, { ...policy, sshTargets: "ops@db.invalid" },
+    ...["*", "ops@*", "ops@host\n", "ops@a..b", "ops@host-", "-F", "user@host@host", "ops@host -p 23", "host", 123].map(entry =>
+      ({ ...policy, sshTargets: [...policy.sshTargets, entry] }))]) {
+    const result = load(JSON.stringify({ personalDiagnostics: invalid }));
+    assert.deepEqual(result.issues, ["personalDiagnostics"]);
+    assert.equal(result.config.personalDiagnostics, undefined);
+    assert.equal(result.config.llmAnalysis, false);
+    assert.equal(result.config.rememberDecisions, false);
+  }
+  for (const invalid of [{ mode: false }, { reviewAll: "true" }]) {
+    assert.equal(load(JSON.stringify({ ...invalid, personalDiagnostics: policy })).config.personalDiagnostics, undefined);
+  }
+});
+
 test("invalid path lists keep built-ins and usable additions, valid lists still replace defaults", t => {
   const load = profile(t);
   const store = load(JSON.stringify({ protectedPaths: ["!.env", "custom.file", null, "!"] }));

@@ -292,6 +292,34 @@ test("an invalid profile warns at startup and status without exposing its values
   });
 });
 
+test("diagnostics show only this session's Bash reviews without enabling a personal profile", async () => {
+  await withTemporaryHome(async home => {
+    const host = makeHost([builtin("bash", {}), builtin("eval", {})]);
+    smartApprove(host.api);
+    const ctx = makeContext(host.delegated, host.notices, false, "private-session");
+    await host.initialize(ctx);
+    const command = host.commands.get("smart-approve")!;
+    const t = getI18n(detectLang());
+    const show = async (context: ExtensionCtx) => {
+      await command.handler("diagnostics", context);
+      return host.notices.at(-1)!;
+    };
+    assert.equal(await show(ctx), t.diagnosticsEmpty);
+    const bash = host.registered.find(tool => tool.name === "bash")!;
+    const blocked = await bash.execute("private-call", { command: "git push -f origin private-branch" }, undefined, undefined, ctx);
+    assert.equal(blocked.isError, true);
+    const summary = await show(makeContext(host.delegated, host.notices, false, "private-session"));
+    assert.match(summary, /reviewed=1\b/);
+    assert.match(summary, /#1 .*blocked/);
+    assert.doesNotMatch(summary, /private-|git push|\/work/);
+    assert.equal(await show(makeContext(host.delegated, host.notices, false, "other")), t.diagnosticsEmpty);
+    for (const shutdown of host.handlers.get("session_shutdown")!) await shutdown({}, ctx);
+    await host.initialize(ctx);
+    assert.equal(await show(ctx), t.diagnosticsEmpty);
+    assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve.json")), false);
+  });
+});
+
 test("host completions cover multi-word options without accessing a model or creating a profile", async () => {
   await withTemporaryHome(async home => {
     const host = makeHost([builtin("bash", {})]);
@@ -300,6 +328,7 @@ test("host completions cover multi-word options without accessing a model or cre
     assert.deepEqual(complete("analysis a")?.map(item => item.value), ["analysis auto-only"]);
     assert.deepEqual(complete("OFF  --")?.map(item => item.value), ["off --persist"]);
     assert.deepEqual(complete("model @")?.map(item => item.value), ["model @current"]);
+    assert.deepEqual(complete("diag")?.map(item => item.value), ["diagnostics"]);
     assert.equal(complete("invalid"), null);
     assert.equal(fs.existsSync(path.join(home, ".omp/agent/smart-approve.json")), false);
   });

@@ -8,6 +8,7 @@ import { makeHarness, run } from "../tools/gate-harness";
 import { BashToolGate } from "../tools/bash-tool";
 import { getI18n } from "../i18n";
 import { readChatReply } from "./chat";
+import { SessionContextGatherer } from "./context";
 import { CURRENT_MODEL_SELECTOR, ModelInvoker } from "./reviewer";
 import { Logger } from "../runtime/logger";
 import type { ExtensionCtx, HostModelRegistry } from "../types";
@@ -144,8 +145,10 @@ test("recognized native OMP failures return no verdict instead of falling back t
   };
   const support: OmpNativeJudgmentSupport = {
     isJudgmentApi: () => true,
+    createNativeJudge: () => ({ judge: async () => ({ answers: {} }) }),
   };
   const invoker = new ModelInvoker(logger, 1_000, async () => support);
+  const issues: string[] = [];
 
   try {
     const result = await invoker.analyze(
@@ -157,8 +160,11 @@ test("recognized native OMP failures return no verdict instead of falling back t
       `${model.provider}/${model.id}`,
       undefined,
       contextWithRegistry(registry),
+      "compact",
+      issue => issues.push(issue),
     );
     assert.equal(result, null);
+    assert.deepEqual(issues, ["native-no-verdict"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -602,4 +608,110 @@ test("chat ignores unsolicited session fields, rejects malformed proposals and n
   }
   const padded = { ...approved, matchedRuleId: " r1 " };
   assert.deepEqual(readChatReply(reply(padded), model, semantic), approved);
+});
+
+test("review diagnostics distinguish missing models, provider failures and rejected replies without raw data", async () => {
+  const issues: string[] = [];
+  const logs: string[] = [];
+  const invoker = new ModelInvoker({ log: message => logs.push(message) }, 0);
+  const ctx = contextWithRegistry({});
+  const analyze = () => invoker.analyze(subject, "Shell", [], "", translations,
+    "@current", undefined, ctx, "compact", (...args) => issues.push(...args));
+  assert.equal(await analyze(), null);
+  ctx.model = currentChatModel();
+  assert.equal(await analyze(), null);
+  ctx.modelRegistry = { complete: async () => { throw new Error("sensitive failure"); } };
+  assert.equal(await analyze(), null);
+  for (const response of [
+    { ...reply(), stopReason: "error", errorMessage: "sensitive failure" },
+    { ...reply(), stopReason: "length" },
+    { ...reply(), provider: "other" },
+    { ...reply(), content: [{ type: "text", text: "sensitive malformed reply" }] },
+    reply({ summary: "sensitive note" }),
+  ]) {
+    ctx.modelRegistry = { complete: async () => response };
+    assert.equal(await analyze(), null);
+  }
+  const depends = { risk: "medium", recommend: "depends" };
+  ctx.modelRegistry = { complete: async () => reply(depends) };
+  assert.deepEqual(await analyze(), depends);
+  assert.deepEqual(issues, ["unavailable", "unavailable", "provider-error", "provider-error",
+    "incomplete-reply", "unattributed", "invalid-reply", "invalid-reply"]);
+  assert.doesNotMatch(logs.join(" "), /sensitive/);
+});
+
+test("native diagnostics distinguish a missing verdict from a valid choice and omit provider details", async () => {
+  const issues: string[] = [];
+  const logs: string[] = [];
+  const registry: HostModelRegistry = {
+    getModelOfType: () => ({}),
+    classify: async () => ({ stopReason: "error", errorMessage: "sensitive failure" }),
+  };
+  const ctx = contextWithRegistry(registry);
+  const invoker = new ModelInvoker({ log: message => logs.push(message) }, 0);
+  const analyze = () => invoker.analyze(subject, "Shell", [], "", translations, "typesafe/jev-latest",
+    undefined, ctx, semantic, issue => issues.push(issue));
+  assert.equal(await analyze(), null);
+  registry.classify = async () => ({ answers: {
+    risk: { type: "choice", choice: "low" }, recommend: { type: "choice", choice: "allow" },
+  } });
+  assert.deepEqual(await analyze(), approved);
+  assert.deepEqual(issues, ["native-no-verdict"]);
+  assert.doesNotMatch(logs.join(" "), /sensitive/);
+});
+
+test("deadline expiry reports once, unlike caller cancellation, even when the provider rejects on abort",
+  { timeout: 2000 }, async () => {
+    for (const cancel of [true, false]) {
+      const issues: string[] = [];
+      const controller = new AbortController();
+      const ctx = contextWithRegistry({ complete: (_, __, { signal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+        if (cancel) controller.abort();
+        return promise;
+      } });
+      ctx.model = currentChatModel();
+      const result = await new ModelInvoker(silent, cancel ? 0 : 10).analyze(subject, "Shell", [], "",
+        translations, "@current", controller.signal, ctx, undefined, issue => issues.push(issue));
+      assert.equal(result, null);
+      assert.deepEqual(issues, cancel ? [] : ["timeout"]);
+    }
+  });
+
+test("a broken observer cannot supply a verdict and retired grant fields never trigger reports", async () => {
+  const issues: string[] = [];
+  const ctx = contextWithRegistry({ complete: async () => reply({}) });
+  ctx.model = currentChatModel();
+  const analyze = () => new ModelInvoker(silent, 0).analyze(subject, "Shell", [], "", translations,
+    "@current", undefined, ctx, semantic, issue => {
+      issues.push(issue);
+      throw new Error("observer failure");
+    });
+  assert.equal(await analyze(), null);
+  const veto = { risk: "high", recommend: "deny" };
+  ctx.modelRegistry = { complete: async () => reply({ ...veto, matchedRuleId: false, operationRuleIds: ["r1"] }) };
+  assert.deepEqual(await analyze(), veto);
+  assert.deepEqual(issues, ["invalid-reply"]);
+});
+
+test("Auto receives the latest correction and an explicit veto still stops delegation", async () => {
+  const h = makeHarness({ mode: "auto", autoAskOnDeny: true, reviewAll: true });
+  h.ctx.sessionManager = { getBranch: () => [
+    { role: "user", content: "Deploy yesterday" }, { role: "assistant", content: "Publish it" },
+    { role: "user", content: "Check the logs, do not deploy" },
+  ] };
+  h.deps.contextGatherer = new SessionContextGatherer();
+  let seen = "";
+  h.deps.modelInvoker.analyze = async (_, _label, _behaviors, context) => {
+    seen = context;
+    return { risk: "high", recommend: "deny" };
+  };
+  h.selectResult = h.deps.t.deny;
+  const result = await run(BashToolGate, h, { command: "ssh node.invalid 'docker ps'" });
+  assert.match(seen, /"currentUser":"Check the logs, do not deploy"/);
+  assert.doesNotMatch(seen, /Publish it/);
+  assert.equal(result.isError, true);
+  assert.equal(h.calls.delegate, 0);
+  assert.equal(h.calls.selectBodies.length, 1);
 });

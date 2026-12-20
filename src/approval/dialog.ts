@@ -9,6 +9,7 @@ import type { ExtensionCtx, RememberChoice, RiskAnalysis } from "../types";
 import type { I18n } from "../i18n";
 import type { ApprovalRequest } from "./flow";
 import { keywordList } from "./command-form";
+import { normalizeRecommend } from "./policy";
 import { cleanRule } from "./rule-types";
 
 /** The operator sees the operation and scope before the model's advice.
@@ -33,8 +34,9 @@ export function formatReviewBody(
   lines.push(`${t.promptRule}: ${request.behaviorLabels.join("; ") || request.label}`, "");
 
   if (!options.enabled) lines.push(t.decisionSourceAnalysisDisabled);
-  else if (!options.hasVerdict) lines.push(t.decisionSourceNoVerdict);
-  else if (!request.manualReview) lines.push(t.modelAdvice);
+  else if (!options.hasVerdict) {
+    lines.push(normalizeRecommend(analysis?.recommend) === "depends" ? t.decisionSourceDepends : t.decisionSourceNoVerdict);
+  } else if (!request.manualReview) lines.push(t.modelAdvice);
   if (analysis) {
     for (const key of ["risk", "recommend", "summary", "detail"] as const) {
       const value = analysis[key];

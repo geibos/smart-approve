@@ -71,6 +71,9 @@ export class ModeManager {
       `enabled at startup: ${c.enabled}`,
       `mode: ${c.mode}`,
       `reviewAll: ${c.reviewAll} (review every covered call even when static analysis flags nothing)`,
+      ...(c.personalDiagnostics ? [
+        `personalDiagnostics: ${c.mode === "auto" ? "auto" : "inactive"} local=${c.personalDiagnostics.local} sshConfig=${c.personalDiagnostics.sshConfig} explicit=${c.personalDiagnostics.sshTargets.length} sudoDockerReads=${c.personalDiagnostics.sudoDocker} apiReads=${c.personalDiagnostics.apiReads === true}`,
+      ] : []),
       `autoBlockRisk: ${c.autoBlockRisk}`,
       `autoAskOnDeny: ${c.autoAskOnDeny} (ask when auto mode would block and a UI is available)`,
       ...(this.configStore.wasConfigured("autoFallback") ? [`autoFallback: ${c.autoFallback} (legacy key, ignored)`] : []),

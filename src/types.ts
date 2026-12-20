@@ -227,6 +227,12 @@ export interface SemanticReview {
   operations?: readonly string[];
 }
 
+/** Diagnostics never include request data, provider output or exception text. */
+export type ReviewIssue =
+  | "timeout" | "unavailable" | "provider-error" | "native-no-verdict"
+  | "invalid-reply" | "unattributed" | "incomplete-reply";
+export type ReviewReporter = (issue: ReviewIssue) => void;
+
 /** Model analysis result from the configured reviewer. */
 export interface RiskAnalysis {
   risk?: string;
@@ -274,7 +280,11 @@ export interface AllowEntry {
 /** Compact excerpts of the agent's conversation history fed to the LLM. */
 export interface SessionContext {
   firstUser: string | null;
-  latestUser?: string;
+  previousUser?: string | null;
+  /** Absent for a single task. Null means the latest request has no usable text. */
+  currentUser?: string | null;
+  /** A user instruction was cut or omitted to fit the budget. */
+  truncated?: true;
   recentAssistant: string[];
 }
 
