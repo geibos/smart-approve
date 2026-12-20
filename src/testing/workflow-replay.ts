@@ -6,7 +6,8 @@ import { SemanticRules } from "../approval/semantic";
 import { getI18n } from "../i18n";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, run } from "../tools/gate-harness";
-import { makeContext } from "./host";
+import { SessionLifetimes } from "../runtime/session";
+import { testBranch, makeContext } from "./host";
 
 const ssh = (source: string) => `ssh ops@node-a.invalid '${source}'`;
 export const countLogs = (n: number) => ssh(`docker logs --tail ${n} web | wc -l`);
@@ -28,6 +29,11 @@ function scenario(cwd: string, rows: Row[]) {
   const delegated: Record<string, unknown>[] = [];
   const session = "replay";
   h.ctx = makeContext(delegated, [], true, session, cwd);
+  const branch = testBranch();
+  Object.assign(h.ctx.sessionManager!, branch);
+  h.deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));
+  h.deps.lifetimes.input(h.ctx);
+  branch.append();
   const grants = () => rules.managed(session, cwd);
   const uses = () => grants().reduce((total, entry) => total + entry.uses, 0);
 

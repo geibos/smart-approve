@@ -45,7 +45,7 @@ export interface GateDeps extends ApprovalDeps {
 }
 
 export type GateAuthorization =
-  | { allowed: true }
+  | { allowed: true; commit?: () => AgentToolResult | undefined }
   | { allowed: false; result: AgentToolResult };
 
 /** Tool update callback, matching ToolDefinition.execute's onUpdate. */
@@ -166,6 +166,8 @@ export abstract class ToolGate {
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
     const key = this.buildKey(subject, params);
     const scopedKey = writes.length ? JSON.stringify([key, writes.map(write => write.paths)]) : key;
+    const session = sessionIdOf(ctx);
+    const pending = this.deps.lifetimes?.pending(session);
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
@@ -191,7 +193,8 @@ export abstract class ToolGate {
       ctx,
       signal,
     );
-    if (outcome.allowed) return { allowed: true };
+    if (outcome.allowed) return { allowed: true, commit: () =>
+      pending?.aborted || sessionIdOf(ctx) !== session ? cancelledResult() : outcome.commit?.() };
     return { allowed: false, result: outcome.result };
   }
 
@@ -205,6 +208,8 @@ export abstract class ToolGate {
     const authorization = await this.authorize(params, signal, ctx);
     if (!authorization.allowed) return authorization.result;
     if (signal?.aborted) return cancelledResult();
+    const stopped = authorization.commit?.();
+    if (stopped) return stopped;
     if (!this.extractSubject(params).trim()) {
       this.deps.logger.log(`${this.toolName}: empty subject, passing through`);
       return this.onEmpty(params, signal, onUpdate, ctx);

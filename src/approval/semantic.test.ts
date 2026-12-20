@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import smartApprove from "../index";
 import { detectLang, getI18n } from "../i18n";
-import { builtin, makeContext, makeHost, withTemporaryHome } from "../testing/host";
+import { testBranch, builtin, makeContext, makeHost, withTemporaryHome } from "../testing/host";
 import { commandForm } from "./command-form";
 import { inspectCommand } from "./semantic-scope";
 import { ruleFamilies } from "./rule-types";
@@ -1501,6 +1501,10 @@ test("a confirmed scope works with analysis off but cannot authorize a headless 
 test("the rules command shows the confirmed pipeline range and keeps reviewer advice out of it", async () => {
   await withTemporaryHome(async home => {
     const h = await setup(home);
+    const branch = testBranch();
+    Object.assign(h.ctx.sessionManager!, branch);
+    await h.host.handlers.get("input")![0]({}, h.ctx);
+    branch.append();
     const list = h.ctx.ui.select;
     const command = (n: number) => `ssh ops@node-a.invalid 'docker logs --tail ${n} web | wc -l'`;
     h.ctx.ui.select = async (_, labels) => labels.find(label => label === t.workflowAllow(50));

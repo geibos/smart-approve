@@ -243,6 +243,15 @@ export class SemanticRules {
     this.history.dismiss(suggestion, action);
   }
 
+  hasWorkflow(sessionId: string, id: string): boolean {
+    return !!this.sessions.get(sessionId)?.some(entry => entry.rule.id === id && entry.forms?.[0]?.workflow);
+  }
+
+  expireWorkflows(sessionId: string): void {
+    const entries = this.sessions.get(sessionId);
+    if (entries) this.sessions.set(sessionId, entries.filter(entry => !entry.forms?.[0]?.workflow));
+  }
+
   endSession(sessionId?: string): void {
     if (sessionId) this.sessions.delete(sessionId);
   }

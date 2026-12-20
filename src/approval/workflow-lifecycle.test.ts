@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { getI18n, type Lang } from "../i18n";
 import { SessionLifetimes } from "../runtime/session";
-import { withTemporaryHome } from "../testing/host";
+import { testBranch, withTemporaryHome } from "../testing/host";
 import { countLogs } from "../testing/workflow-replay";
 import { BashToolGate } from "../tools/bash-tool";
 import { makeHarness, reasonOf, run } from "../tools/gate-harness";
@@ -17,11 +17,14 @@ function setup(home: string, lang: Lang = "en") {
   const root = realpathSync(home);
   const rules = new SemanticRules(root);
   h.deps.rules = rules;
-  h.deps.lifetimes = new SessionLifetimes();
+  const lifetime = h.deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));
+  const branch = testBranch();
   h.ctx.cwd = root;
-  h.ctx.sessionManager = { getSessionId: () => "first" };
+  h.ctx.sessionManager = { getSessionId: () => "first", ...branch };
+  lifetime.input(h.ctx);
+  branch.append();
   const submit = (n: number, signal?: AbortSignal) => run(BashToolGate, h, { command: countLogs(n) }, signal);
-  return { h, root, rules, submit, t: h.deps.t };
+  return { h, branch, lifetime, root, rules, submit, t: h.deps.t };
 }
 
 test("a queued 10-line pipeline rechecks the newly confirmed 50-line range before prompting", async () => {
@@ -122,13 +125,13 @@ test("revoking a pipeline between lookup and use blocks delegation without count
 
 test("pipeline ranges stay bound to the session, workspace, reviewer and interactive UI", async () => {
   await withTemporaryHome(async home => {
-    const { h, rules, root, submit, t } = setup(home);
+    const { h, rules, root, submit, t, branch } = setup(home);
     h.selectResult = t.workflowAllow(50);
     assert.ok(!(await submit(50)).isError);
     h.selectResult = t.deny;
     h.ctx.sessionManager = { getSessionId: () => "other" };
     assert.ok((await submit(10)).isError);
-    h.ctx.sessionManager = { getSessionId: () => "first" };
+    h.ctx.sessionManager = { getSessionId: () => "first", ...branch };
     h.ctx.cwd = join(root, ".omp");
     assert.ok((await submit(10)).isError);
     h.ctx.cwd = root;
@@ -149,7 +152,7 @@ test("pipeline ranges stay bound to the session, workspace, reviewer and interac
   });
 });
 
-test("the session range requires its own visible choice and allow-once never raises the limit", async () => {
+test("the turn range requires its own visible choice and allow-once never raises the limit", async () => {
   await withTemporaryHome(async home => {
     const { h, rules, root, submit, t } = setup(home);
     h.selectResult = t.workflowAllow(51);
@@ -355,4 +358,141 @@ test("scope setup hints explain missing prerequisites without granting permissio
       });
     }
   }
+});
+
+test("new input cancels both a late choice and an identical queued request", async () => {
+  await withTemporaryHome(async home => {
+    const { h, lifetime, rules, root, submit, t } = setup(home);
+    const opened = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<string>();
+    h.ctx.ui.select = async () => { opened.resolve(); return late.promise; };
+    const first = submit(50);
+    await opened.promise;
+    const queued = submit(50);
+    lifetime.input(h.ctx);
+    late.resolve(t.workflowAllow(50));
+    for (const result of await Promise.all([first, queued])) assert.deepEqual(result.details, { aborted: true });
+    assert.equal(h.calls.analyze, 1);
+    assert.equal(h.calls.delegate, 0);
+    assert.deepEqual(rules.managed("first", root), []);
+  });
+});
+
+test("a late auto allow cannot outlive input", async () => {
+  await withTemporaryHome(async home => {
+    const { h, lifetime, submit } = setup(home);
+    h.deps.config.mode = "auto";
+    const started = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    h.deps.modelInvoker.analyze = async () => {
+      started.resolve();
+      await late.promise;
+      return { risk: "low", recommend: "allow" };
+    };
+    const pending = submit(50);
+    await started.promise;
+    lifetime.input(h.ctx);
+    late.resolve();
+    assert.deepEqual((await pending).details, { aborted: true });
+    assert.equal(h.calls.delegate, 0);
+  });
+});
+
+test("only the current range survives, once cannot restore 50 and independent fixed grants remain", async () => {
+  await withTemporaryHome(async home => {
+    const { h, branch, lifetime, rules, root, submit, t } = setup(home);
+    const select = h.ctx.ui.select!;
+    h.ctx.ui.select = async (_, options) => options.includes(t.moreChoices) ? t.moreChoices : t.similarAllow;
+    await submit(60);
+    h.ctx.ui.select = select;
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    branch.append("assistant");
+    for (const n of [10, 1, 50, 10, 1]) await submit(n);
+    assert.equal(h.calls.delegate, 7);
+    assert.equal(h.calls.analyze, 2);
+    lifetime.input(h.ctx);
+    assert.equal(rules.managed("first", root).length, 1);
+    branch.append();
+    h.selectResult = t.onceAllow;
+    await submit(10);
+    h.selectResult = t.deny;
+    assert.ok((await submit(10)).isError);
+    h.selectResult = t.workflowAllow(10);
+    await submit(10);
+    h.selectResult = t.deny;
+    await submit(5);
+    assert.ok((await submit(20)).isError);
+    await submit(60);
+    assert.equal(h.calls.delegate, 11);
+    assert.equal(h.calls.analyze, 6);
+  });
+});
+
+test("queued input cannot enable a range before all user messages are linked", async () => {
+  await withTemporaryHome(async home => {
+    const { h, lifetime, branch, submit, t } = setup(home);
+    lifetime.input(h.ctx);
+    lifetime.input(h.ctx);
+    h.selectResult = t.deny;
+    for (let i = 0; i < 2; i++) {
+      await submit(50);
+      assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
+      branch.append();
+    }
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    assert.equal(h.calls.delegate, 1);
+  });
+});
+
+test("a branch change during review or after a match cannot authorize or count a use", async () => {
+  await withTemporaryHome(async home => {
+    const { h, branch, rules, root, submit, t } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    const [grant] = rules.managed("first", root);
+    const gate = new BashToolGate(h.deps);
+    const result = await gate.authorize({ command: countLogs(10) }, undefined, h.ctx);
+    assert.ok(result.allowed);
+    branch.append();
+    assert.deepEqual(result.commit?.()?.details, { aborted: true });
+    assert.equal(grant.uses, 0);
+    assert.deepEqual(rules.managed("first", root), []);
+    h.selectResult = t.deny;
+    await submit(10);
+    assert.equal(h.calls.delegate, 1);
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(10)));
+  });
+});
+
+test("missing branch support hides the range and a broken parent link invalidates an open prompt", async () => {
+  await withTemporaryHome(async home => {
+    const { h, branch, rules, root, submit, t } = setup(home);
+    h.ctx.ui.select = async () => {
+      branch.append("assistant");
+      h.ctx.sessionManager!.getEntry = () => undefined;
+      return t.workflowAllow(50);
+    };
+    assert.deepEqual((await submit(50)).details, { aborted: true });
+    assert.deepEqual(rules.managed("first", root), []);
+    h.ctx.sessionManager = { getSessionId: () => "first" };
+    h.ctx.ui.select = async (_, choices) => {
+      assert.ok(!choices.includes(t.workflowAllow(50)));
+      return t.onceAllow;
+    };
+    await submit(50);
+    assert.equal(h.calls.delegate, 1);
+  });
+});
+
+test("revoking the newly saved range before dispatch also stops its first call", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t, rules, root } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    h.ctx.ui.notify = () => { rules.revoke("first", "r1", root); };
+    assert.equal(reasonOf(await submit(50)), "grant-revoked");
+    assert.equal(h.calls.delegate, 0);
+    assert.deepEqual(rules.managed("first", root), []);
+  });
 });

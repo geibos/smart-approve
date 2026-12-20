@@ -113,7 +113,7 @@ export function cancelledResult(): AgentToolResult {
 }
 
 export type ApprovalOutcome =
-  | { allowed: true; source: "allowlist" | "model" | "user" }
+  | { allowed: true; source: "allowlist" | "model" | "user"; commit?: () => AgentToolResult | undefined }
   | { allowed: false; source: ApprovalSource; result: AgentToolResult };
 
 /** Per-session in-flight analysis count so parallel calls do not clear each
@@ -151,7 +151,9 @@ export class ApprovalFlow {
     const { config, logger, t } = this.deps;
     const sessionId = sessionIdOf(ctx);
     const lifetime = this.deps.lifetimes?.signal(sessionId);
-    signal = reviewSignal(signal, ctx.signal, lifetime, this.deps.reviewSettingsSignal?.());
+    const turns = this.deps.lifetimes;
+    signal = reviewSignal(signal, ctx.signal, lifetime, turns?.pending(sessionId), this.deps.reviewSettingsSignal?.());
+    const rangeReady = !!request.semantic?.workflowRange && turns?.workflowReady(ctx);
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
     const plan = () => reviewPlan(config, ctx.hasUI === true, request.manualReview !== undefined, initialMode);
@@ -178,10 +180,25 @@ export class ApprovalFlow {
       if (initialMode === "interactive" && config.mode === initialMode && remember && config.rememberDecisions &&
           root && sessionId && ctx.hasUI && ctx.ui.select && !request.manualReview && request.semantic && this.deps.rules) {
         if (selector !== config.model || root !== projectRoot(ctx)) return this.aborted();
-        semantic = this.deps.rules.review(sessionId, request.cwd, request.semantic, selector, root);
+        if (rangeReady && !turns?.workflowReady(ctx)) return this.aborted();
+        const evidence = rangeReady ? request.semantic : { ...request.semantic, workflowRange: undefined };
+        semantic = this.deps.rules.review(sessionId, request.cwd, evidence, selector, root);
         if (semantic.match) {
+          const match = semantic.match;
+          const rules = this.deps.rules;
+          if (match.forms?.[0]?.workflow) {
+            // Count a hit only at dispatch, after the final asynchronous boundary.
+            return { allowed: true, source: "allowlist", commit: () => {
+              if (signal?.aborted || sessionIdOf(ctx) !== sessionId || !turns?.workflowReady(ctx)) return cancelledResult();
+              try {
+                rules.use(match, sessionId);
+              } catch {
+                return this.revokedGrant().result;
+              }
+            } };
+          }
           try {
-            this.deps.rules.use(semantic.match, sessionId);
+            rules.use(match, sessionId);
           } catch {
             return this.revokedGrant();
           }
@@ -396,6 +413,7 @@ export class ApprovalFlow {
       suggestion,
     );
     if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+    if (range && !this.deps.lifetimes?.workflowReady(ctx)) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
       return {
@@ -415,6 +433,7 @@ export class ApprovalFlow {
         !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     let remembered = outcome.remember;
+    let workflowId: string | undefined;
     if (outcome.remember === "extend" || outcome.remember === "similar" || outcome.remember === "workflow") {
       if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
       if (!!semantic.form.words !== !!outcome.words) return this.aborted();
@@ -431,6 +450,7 @@ export class ApprovalFlow {
         notify(t.ruleStorageError, "warning");
         return this.revokedGrant(t.ruleStorageError);
       }
+      if (form.workflow) workflowId = id;
       notify(t.ruleSaved(id), "info");
     } else if (remembered === "session") {
       for (const subject of request.grants) {
@@ -453,6 +473,12 @@ export class ApprovalFlow {
     logger.log(
       `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
     );
+    if (workflowId && sessionId && rules) {
+      return { allowed: true, source: "user", commit: () => {
+        if (signal?.aborted || sessionIdOf(ctx) !== sessionId || !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
+        if (!rules.hasWorkflow(sessionId, workflowId)) return this.revokedGrant().result;
+      } };
+    }
     return { allowed: true, source: "user" };
   }
 
@@ -497,7 +523,7 @@ export class ApprovalFlow {
     if (request.requiredGrants && this.pendingGrants(request, sessionId) === undefined) return this.revokedGrant();
   }
 
-  private revokedGrant(message = this.deps.t.grantRevoked): ApprovalOutcome {
+  private revokedGrant(message = this.deps.t.grantRevoked): Extract<ApprovalOutcome, { allowed: false }> {
     return {
       allowed: false,
       source: "grant-revoked",

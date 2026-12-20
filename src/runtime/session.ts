@@ -12,6 +12,14 @@ export function sessionIdOf(
   }
 }
 
+function leafOf(ctx: ExtensionCtx): string | null | undefined {
+  try {
+    const sm = ctx.sessionManager;
+    const leaf = sm?.getLeafId?.();
+    if (sm?.getEntry && (leaf === null || (typeof leaf === "string" && leaf))) return leaf;
+  } catch { /* No verifiable branch. */ }
+}
+
 /** An approval belongs to both the current call and the current session. */
 export function reviewSignal(...signals: (AbortSignal | undefined)[]): AbortSignal | undefined {
   const active = [...new Set(signals.filter((s): s is AbortSignal => !!s))];
@@ -22,6 +30,66 @@ export function reviewSignal(...signals: (AbortSignal | undefined)[]): AbortSign
 export class SessionLifetimes {
   private readonly active = new Map<string | undefined, AbortController>();
 
+  private readonly turns = new Map<string | undefined, {
+    pending: AbortController;
+    leaf?: string | null;
+    waiting: number;
+  }>();
+
+  constructor(private readonly expire?: (id: string) => void) {}
+
+  pending(id?: string): AbortSignal {
+    if (!this.turns.has(id)) this.turns.set(id, { pending: new AbortController(), waiting: 0 });
+    return this.turns.get(id)!.pending.signal;
+  }
+
+  input(ctx: ExtensionCtx): void {
+    const id = sessionIdOf(ctx);
+    const old = this.turns.get(id);
+    // Input precedes the branch append. Count queued messages before allowing reuse.
+    if (old?.waiting) this.workflowReady(ctx);
+    const waiting = (this.turns.get(id)?.waiting ?? 0) + 1;
+    this.turns.set(id, { pending: new AbortController(), leaf: leafOf(ctx), waiting });
+    if (id) this.expire?.(id);
+    old?.pending.abort();
+  }
+
+  /** Only traverse entries appended since the last check. A rewind, compaction
+   * or unexpected user message invalidates the turn, even without an input event. */
+  workflowReady(ctx: ExtensionCtx): boolean {
+    const id = sessionIdOf(ctx);
+    const turn = id && this.turns.get(id);
+    if (!this.expire || !id || !turn || turn.leaf === undefined) return false;
+    const sm = ctx.sessionManager;
+    const leaf = leafOf(ctx);
+    try {
+      if (leaf === undefined || !sm?.getEntry) throw new Error();
+      if (turn.leaf && sm.getEntry(turn.leaf)?.id !== turn.leaf) throw new Error();
+      let cursor = leaf;
+      const seen = new Set<string>();
+      let remaining = turn.waiting;
+      while (cursor !== turn.leaf) {
+        if (!cursor || seen.has(cursor)) throw new Error();
+        seen.add(cursor);
+        const entry = sm.getEntry(cursor);
+        if (!entry || entry.id !== cursor || entry.type !== "message" || !entry.message?.role) throw new Error();
+        if (entry.message.role === "user") {
+          if (!remaining) throw new Error();
+          remaining--;
+        }
+        cursor = entry.parentId;
+      }
+      turn.leaf = leaf;
+      turn.waiting = remaining;
+      return remaining === 0;
+    } catch {
+      this.expire(id);
+      this.turns.delete(id);
+      turn.pending.abort();
+      return false;
+    }
+  }
+
   signal(id?: string): AbortSignal {
     const controller = this.active.get(id) ?? new AbortController();
     this.active.set(id, controller);
@@ -29,6 +97,8 @@ export class SessionLifetimes {
   }
 
   end(id?: string): void {
+    this.turns.get(id)?.pending.abort();
+    this.turns.delete(id);
     this.active.get(id)?.abort();
     this.active.delete(id);
   }

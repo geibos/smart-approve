@@ -210,3 +210,16 @@ export async function runPiToolCallHandlers(
   }
   return undefined;
 }
+
+/** Input events arrive before the host appends the corresponding user entry. */
+export function testBranch() {
+  const entries: { id: string; parentId: string | null; type: string; message: { role: string } }[] = [];
+  const getLeafId = () => entries.at(-1)?.id ?? null;
+  return {
+    getLeafId,
+    getEntry: (id: string) => entries.find(entry => entry.id === id),
+    append(role = "user") {
+      entries.push({ id: String(entries.length + 1), parentId: getLeafId(), type: "message", message: { role } });
+    },
+  };
+}
