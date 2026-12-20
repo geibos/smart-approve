@@ -129,7 +129,6 @@ export class FileToolGate {
     const behaviorLabels = system
       ? [t.systemSensitivePathBehavior, t.protectedPathBehavior]
       : [t.protectedPathBehavior];
-    const pending = this.deps.lifetimes?.pending(id);
     const outcome = await this.approvalFlow.decide(
       {
         toolName: event.toolName,
@@ -151,11 +150,11 @@ export class FileToolGate {
       ctx,
       ctx.signal,
     );
-    if (pending?.aborted || sessionIdOf(ctx) !== id) return { block: true, reason: "(aborted)" };
-    if (outcome.allowed) return;
+    const result = outcome.allowed ? outcome.commit?.() : outcome.result;
+    if (!result) return;
     return {
       block: true,
-      reason: outcome.result.content[0]?.text || t.userDenied(targetLabel),
+      reason: result.content[0]?.text || t.userDenied(targetLabel),
     };
   }
 }

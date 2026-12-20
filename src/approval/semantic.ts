@@ -243,8 +243,17 @@ export class SemanticRules {
     this.history.dismiss(suggestion, action);
   }
 
-  hasWorkflow(sessionId: string, id: string): boolean {
-    return !!this.sessions.get(sessionId)?.some(entry => entry.rule.id === id && entry.forms?.[0]?.workflow);
+  /** New session grants have unique IDs. Extensions may instead return a persisted generation. */
+  hasGrant(sessionId: string, saved: string | ManagedRule): boolean {
+    const entries = this.sessions.get(sessionId);
+    if (typeof saved === "string") return !!entries?.some(entry => entry.rule.id === saved);
+    if (saved.level === "session") return !!entries?.includes(saved);
+    try {
+      this.store.verify([saved]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   expireWorkflows(sessionId: string): void {

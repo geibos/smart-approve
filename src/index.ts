@@ -121,6 +121,9 @@ class SmartApprove {
   }
 
   register(): void {
+    this.pi.on("message_start", (event, ctx) => {
+      if (event.message?.role === "user") this.lifetimes.delivered(sessionIdOf(ctx));
+    });
     this.pi.on("input", (_event, ctx) => this.lifetimes.input(ctx));
     for (const event of ["session_tree", "session_compact"] as const) {
       this.pi.on(event, (_event, ctx) => this.lifetimes.invalidateTurn(sessionIdOf(ctx)));

@@ -12,6 +12,7 @@
  * the user) instead of being auto-approved by a regex fallback.
  */
 
+import type { ManagedRule } from "./rule-types";
 import type { CommandEvidence, ScopeExclusion } from "./semantic-scope";
 import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
@@ -153,6 +154,17 @@ export class ApprovalFlow {
     const lifetime = this.deps.lifetimes?.signal(sessionId);
     const turns = this.deps.lifetimes;
     signal = reviewSignal(signal, ctx.signal, lifetime, turns?.pending(sessionId), this.deps.reviewSettingsSignal?.());
+    // A direct SDK enqueue may precede message_start and skip input entirely.
+    let initiallyQueued: boolean | undefined;
+    try { initiallyQueued = ctx.hasPendingMessages?.(); } catch { return this.aborted(); }
+    const stale = () => {
+      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return true;
+      try {
+        if (initiallyQueued !== false || ctx.hasPendingMessages?.() === false) return false;
+      } catch { /* lost queue visibility */ }
+      turns?.invalidateTurn(sessionId);
+      return true;
+    };
     const rangeReady = !!request.semantic?.workflowRange;
     const owner = lifetime ?? ctx;
     const initialMode = config.mode;
@@ -165,14 +177,15 @@ export class ApprovalFlow {
     // Recheck after waiting. Only an explicit grant covering every target
     // can spare the next caller its own review.
     const preflight = (): ApprovalOutcome | undefined => {
-      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      if (stale()) return this.aborted();
       const invalid = this.validateTargets(request);
       if (invalid) return invalid;
       const pending = this.pendingGrants(request, sessionId);
       if (pending === undefined) return this.revokedGrant();
       if (remember && pending.length === 0) {
         logger.log(`${request.toolName}: remembered decision allows review`);
-        return { allowed: true, source: "allowlist" };
+        return { allowed: true, source: "allowlist", commit: () =>
+          this.pendingGrants(request, sessionId)?.length === 0 ? undefined : this.revokedGrant().result };
       }
       const current = plan();
       if (current.kind === "blocked") return this.noUI(request, current.reason);
@@ -185,24 +198,15 @@ export class ApprovalFlow {
         if (semantic.match) {
           const match = semantic.match;
           const rules = this.deps.rules;
-          if (match.forms?.[0]?.workflow) {
-            // Count a hit only at dispatch, after the final asynchronous boundary.
-            return { allowed: true, source: "allowlist", commit: () => {
-              if (signal?.aborted || sessionIdOf(ctx) !== sessionId || !turns?.workflowReady(ctx)) return cancelledResult();
-              try {
-                rules.use(match, sessionId);
-              } catch {
-                return this.revokedGrant().result;
-              }
-            } };
-          }
-          try {
-            rules.use(match, sessionId);
-          } catch {
-            return this.revokedGrant();
-          }
-          logger.log(`${request.toolName}: confirmed scope ${semantic.match.rule.id}`);
-          return { allowed: true, source: "allowlist" };
+          return { allowed: true, source: "allowlist", commit: () => {
+            if (match.forms?.[0]?.workflow && !turns?.workflowReady(ctx)) return cancelledResult();
+            try {
+              rules.use(match, sessionId);
+            } catch {
+              return this.revokedGrant().result;
+            }
+            logger.log(`${request.toolName}: confirmed scope ${match.rule.id}`);
+          } };
         }
       }
     };
@@ -216,7 +220,7 @@ export class ApprovalFlow {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
       };
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
-      if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+      if (stale()) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
         delete analysis.activity;
       }
@@ -231,7 +235,7 @@ export class ApprovalFlow {
         const unavailable = !config.rememberDecisions ? t.scopeMemoryOff
           : !sessionId ? t.scopeSessionMissing : !ctx.ui.select ? t.scopeSelectorMissing : undefined;
         const hint = scopeNote(t, request, semantic, config.mode === "auto", unavailable);
-        return this.askUser(request, analysis, decision, enabled, ctx, signal,
+        return this.askUser(request, analysis, decision, enabled, ctx, stale, signal,
           [hint, note].filter(Boolean).join("\n"), semantic?.storageError ? undefined : semantic);
       });
       if (current.kind === "human") return prompt();
@@ -247,10 +251,21 @@ export class ApprovalFlow {
       return this.applyAutoDecision(request, decision, analysis, ctx);
     };
 
-    if (!remember || plan().kind !== "human") return review();
-    const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
-    const key = JSON.stringify([request.toolName, request.cwd, subjects]);
-    return inReviewTurn(owner, key, signal, review);
+    const reviewOrQueue = () => {
+      if (!remember || plan().kind !== "human") return review();
+      const subjects = request.grants.map(subject => typeof subject === "string" ? subject : subject.paths);
+      return inReviewTurn(owner, JSON.stringify([request.toolName, request.cwd, subjects]), signal, review);
+    };
+    const outcome = await reviewOrQueue();
+    if (!outcome.allowed) return outcome;
+    // The caller runs commit synchronously just before dispatch. A queued
+    // answer or a grant lookup alone is never the last authorization check.
+    return { ...outcome, commit: () => {
+      if (stale()) return cancelledResult();
+      const invalid = this.validateApproval(request, sessionId);
+      if (invalid && !invalid.allowed) return invalid.result;
+      return outcome.commit?.();
+    } };
   }
 
   private noUI(request: ApprovalRequest, reason: NoUIReason): ApprovalOutcome {
@@ -337,6 +352,7 @@ export class ApprovalFlow {
     decision: PolicyDecision | null,
     enabled: boolean,
     ctx: ExtensionCtx,
+    stale: () => boolean,
     signal?: AbortSignal,
     reviewNote?: string,
     semantic?: RuleReview,
@@ -411,7 +427,7 @@ export class ApprovalFlow {
         : undefined,
       suggestion,
     );
-    if (signal?.aborted || sessionIdOf(ctx) !== sessionId) return this.aborted();
+    if (stale()) return this.aborted();
     if (range && !this.deps.lifetimes?.workflowReady(ctx)) return this.aborted();
     if (!outcome.ok) {
       logger.log(`${request.toolName}: user denied — ${request.label}`);
@@ -432,7 +448,7 @@ export class ApprovalFlow {
         !config.rememberDecisions)) return this.aborted();
     if (semantic?.project && semantic.project !== projectRoot(ctx)) return this.changedTarget();
     let remembered = outcome.remember;
-    let workflowId: string | undefined;
+    let saved: string | ManagedRule | undefined;
     if (outcome.remember === "extend" || outcome.remember === "similar" || outcome.remember === "workflow") {
       if (!semantic || !sessionId || !ctx.hasUI || !rules) return this.aborted();
       if (!!semantic.form.words !== !!outcome.words) return this.aborted();
@@ -440,17 +456,15 @@ export class ApprovalFlow {
       const form = outcome.remember === "workflow" ? range
         : outcome.words ? { ...semantic.form, words: outcome.words } : semantic.form;
       if (!form || (outcome.remember === "workflow" && (!workflow || !semantic.project))) return this.aborted();
-      let id: string;
       try {
-        id = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule).rule.id
+        saved = outcome.remember === "extend" ? rules.extend(semantic, sessionId, outcome.rule)
           : rules.add(sessionId, request.cwd, semantic.scope, config.model, outcome.rule, form, semantic.project,
             !form.workflow && outcome.rule === analysis?.proposedRule ? activity?.activity : undefined);
       } catch {
         notify(t.ruleStorageError, "warning");
         return this.revokedGrant(t.ruleStorageError);
       }
-      if (form.workflow) workflowId = id;
-      notify(t.ruleSaved(id), "info");
+      notify(t.ruleSaved(typeof saved === "string" ? saved : saved.rule.id), "info");
     } else if (remembered === "session") {
       for (const subject of request.grants) {
         allowList.rememberSession(request.toolName, subject, request.cwd, sessionId);
@@ -472,11 +486,15 @@ export class ApprovalFlow {
     logger.log(
       `${request.toolName}: user allowed (remember=${remembered}, model=${decision ? "verdict" : "no-verdict"})`,
     );
-    if (workflowId && sessionId && rules) {
+    if (saved && sessionId && rules) {
       return { allowed: true, source: "user", commit: () => {
-        if (signal?.aborted || sessionIdOf(ctx) !== sessionId || !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
-        if (!rules.hasWorkflow(sessionId, workflowId)) return this.revokedGrant().result;
+        if (remembered === "workflow" && !this.deps.lifetimes?.workflowReady(ctx)) return cancelledResult();
+        if (!rules.hasGrant(sessionId, saved)) return this.revokedGrant().result;
       } };
+    }
+    if (remembered === "session" || remembered === "permanent") {
+      return { allowed: true, source: "user", commit: () =>
+        this.pendingGrants(request, sessionId)?.length === 0 ? undefined : this.revokedGrant().result };
     }
     return { allowed: true, source: "user" };
   }

@@ -33,23 +33,21 @@ export class SessionLifetimes {
   private readonly turns = new Map<string | undefined, {
     pending: AbortController;
     leaf?: string | null;
-    waiting: number;
+    ready: boolean;
   }>();
 
   constructor(private readonly expire?: (id: string) => void) {}
 
   pending(id?: string): AbortSignal {
-    if (!this.turns.has(id)) this.turns.set(id, { pending: new AbortController(), waiting: 0 });
+    if (!this.turns.has(id)) this.turns.set(id, { pending: new AbortController(), ready: false });
     return this.turns.get(id)!.pending.signal;
   }
 
   input(ctx: ExtensionCtx): void {
     const id = sessionIdOf(ctx);
     const old = this.turns.get(id);
-    // Input precedes the branch append. Count queued messages before allowing reuse.
-    if (old?.waiting) this.workflowReady(ctx);
-    const waiting = (this.turns.get(id)?.waiting ?? 0) + 1;
-    this.turns.set(id, { pending: new AbortController(), leaf: leafOf(ctx), waiting });
+    // An input may be withdrawn or coalesced. Never count expected deliveries.
+    this.turns.set(id, { pending: new AbortController(), leaf: leafOf(ctx), ready: false });
     if (id) this.expire?.(id);
     old?.pending.abort();
   }
@@ -65,9 +63,14 @@ export class SessionLifetimes {
     try {
       if (leaf === undefined || !sm?.getEntry) throw new Error();
       if (turn.leaf && sm.getEntry(turn.leaf)?.id !== turn.leaf) throw new Error();
+      // The host owns queue state. A missing signal cannot establish an empty queue.
+      if (ctx.hasPendingMessages?.() !== false) {
+        if (turn.ready) this.invalidateTurn(id);
+        return false;
+      }
       let cursor = leaf;
       const seen = new Set<string>();
-      let remaining = turn.waiting;
+      let linked = false;
       while (cursor !== turn.leaf) {
         if (!cursor || seen.has(cursor)) throw new Error();
         seen.add(cursor);
@@ -79,19 +82,13 @@ export class SessionLifetimes {
         if (entry.type === "custom" || entry.type === "custom_message") continue;
         if (entry.type !== "message" || !entry.message?.role) throw new Error();
         if (entry.message.role === "user") {
-          if (!remaining) throw new Error();
-          remaining--;
+          if (turn.ready) throw new Error();
+          linked = true;
         }
       }
-      // Direct SDK steer/followUp can queue a message without emitting input.
-      // A pending queue must never leave a previously usable range live.
-      if (ctx.hasPendingMessages?.()) {
-        if (!turn.waiting) this.invalidateTurn(id);
-        return false;
-      }
       turn.leaf = leaf;
-      turn.waiting = remaining;
-      return remaining === 0;
+      turn.ready ||= linked;
+      return turn.ready;
     } catch {
       this.invalidateTurn(id);
       return false;
@@ -102,6 +99,16 @@ export class SessionLifetimes {
     const controller = this.active.get(id) ?? new AbortController();
     this.active.set(id, controller);
     return controller.signal;
+  }
+
+  // SDK calls can deliver a user message without a preceding input event.
+  // Cancel older work, but do not turn delivery itself into a new permission.
+  delivered(id?: string): void {
+    const turn = this.turns.get(id);
+    if (!turn || turn.ready) return this.invalidateTurn(id);
+    const old = turn.pending;
+    turn.pending = new AbortController();
+    old.abort();
   }
 
   invalidateTurn(id?: string): void {

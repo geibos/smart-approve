@@ -20,6 +20,7 @@ function setup(home: string, lang: Lang = "en") {
   const lifetime = h.deps.lifetimes = new SessionLifetimes(id => rules.expireWorkflows(id));
   const branch = testBranch();
   h.ctx.cwd = root;
+  h.ctx.hasPendingMessages = () => false;
   h.ctx.sessionManager = { getSessionId: () => "first", ...branch };
   lifetime.input(h.ctx);
   branch.append();
@@ -429,17 +430,20 @@ test("only the current range survives, once cannot restore 50 and independent fi
   });
 });
 
-test("queued input cannot enable a range before all user messages are linked", async () => {
+test("a linked first message cannot enable a range while another message is queued", async () => {
   await withTemporaryHome(async home => {
     const { h, lifetime, branch, submit, t } = setup(home);
     lifetime.input(h.ctx);
     lifetime.input(h.ctx);
+    let queued = true;
+    h.ctx.hasPendingMessages = () => queued;
     h.selectResult = t.deny;
     for (let i = 0; i < 2; i++) {
       await submit(50);
       assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
       branch.append();
     }
+    queued = false;
     h.selectResult = t.workflowAllow(50);
     await submit(50);
     assert.equal(h.calls.delegate, 1);
@@ -558,4 +562,131 @@ test("queue changes during a pipeline dialog or before dispatch discard approval
       assert.deepEqual(rules.managed("first", root), []);
     });
   }
+});
+
+test("withdrawal leaves no delivery debt and never restores the previous range", async () => {
+  await withTemporaryHome(async home => {
+    const { h, lifetime, branch, submit, t } = setup(home);
+    h.selectResult = t.workflowAllow(50);
+    await submit(50);
+    lifetime.input(h.ctx); // withdrawn before the host appends it
+    h.selectResult = t.deny;
+    assert.ok((await submit(10)).isError);
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(10)));
+    lifetime.input(h.ctx);
+    lifetime.delivered("first");
+    branch.append();
+    h.selectResult = t.workflowAllow(10);
+    await submit(10);
+    h.selectResult = t.deny;
+    await submit(5);
+    assert.ok((await submit(20)).isError);
+    assert.equal(h.calls.delegate, 3);
+  });
+});
+
+test("a host without queue visibility can still approve once but cannot offer a range", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t } = setup(home);
+    h.ctx.hasPendingMessages = undefined;
+    h.selectResult = t.onceAllow;
+    await submit(50);
+    assert.equal(h.calls.delegate, 1);
+    assert.ok(!h.selectChoices?.[0].includes(t.workflowAllow(50)));
+  });
+});
+
+for (const stage of ["queued", "delivered", "unreadable"] as const) {
+  test(`ordinary late session choices cannot release parallel calls when input is ${stage}`, async () => {
+    await withTemporaryHome(async home => {
+      const { h, lifetime, branch, t } = setup(home);
+      const opened = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<string>();
+      const call = () => run(BashToolGate, h, { command: "ssh ops@node-a.invalid 'docker ps'" });
+      h.ctx.ui.select = async (_, choices) => {
+        assert.ok(choices.includes(t.exactSession));
+        opened.resolve();
+        return answer.promise;
+      };
+      const first = call();
+      await opened.promise;
+      const calls = [first, call(), call()];
+      if (stage === "queued") h.ctx.hasPendingMessages = () => true;
+      if (stage === "unreadable") h.ctx.hasPendingMessages = () => { throw new Error("queue lost"); };
+      if (stage === "delivered") {
+        lifetime.delivered("first");
+        branch.append();
+      }
+      answer.resolve(t.exactSession);
+      for (const result of await Promise.all(calls)) assert.deepEqual(result.details, { aborted: true });
+      assert.equal(h.calls.analyze, 1);
+      assert.deepEqual(h.calls.session, []);
+      h.ctx.hasPendingMessages = () => false;
+      h.ctx.ui.select = async () => t.deny;
+      assert.ok((await call()).isError);
+      assert.equal(h.calls.delegate, 0);
+    });
+  });
+}
+
+test("a queue change after model review invalidates an automatic allow before dispatch", async () => {
+  await withTemporaryHome(async home => {
+    const { h } = setup(home);
+    h.deps.config.mode = "auto";
+    h.deps.modelInvoker.analyze = async () => ({ risk: "low", recommend: "allow" });
+    const gate = new BashToolGate(h.deps);
+    const result = await gate.authorize({ command: "ssh ops@node-a.invalid 'docker ps'" }, undefined, h.ctx);
+    assert.ok(result.allowed);
+    h.ctx.hasPendingMessages = () => true;
+    assert.deepEqual(result.commit?.()?.details, { aborted: true });
+  });
+});
+
+for (const level of ["session", "project", "global"] as const) {
+  test(`a revoked ${level} match cannot survive replacement before dispatch`, async () => {
+    await withTemporaryHome(async home => {
+      const { h, submit, t, rules, root } = setup(home);
+      h.ctx.ui.select = async (_, choices) => choices.includes(t.moreChoices) ? t.moreChoices : t.similarAllow;
+      await submit(50);
+      const promote = () => {
+        const [entry] = rules.managed("first", root);
+        return level === "session" ? entry : rules.promote(entry, level, "Fixed", "first");
+      };
+      const original = promote();
+      const pending = submit(50);
+      assert.equal(h.calls.delegate, 1);
+      assert.ok(rules.revoke("first", original.rule.id, root));
+      rules.add("first", root, original.rule.scope, original.model, "Fixed", original.forms![0], root);
+      const replacement = promote();
+      assert.equal(reasonOf(await pending), "grant-revoked");
+      assert.equal(original.uses, 0);
+      assert.equal(replacement.uses, 0);
+      assert.equal(h.calls.delegate, 1);
+      await submit(50);
+      assert.equal(h.calls.delegate, 2);
+      assert.equal(h.calls.analyze, 1);
+    });
+  });
+}
+
+test("an exact permission removed between lookup and dispatch stops the call", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t } = setup(home);
+    h.selectResult = t.exactSession;
+    await submit(50);
+    const pending = submit(50);
+    h.deps.allowList.unapproved = (_, subjects) => [...subjects];
+    assert.equal(reasonOf(await pending), "grant-revoked");
+    assert.equal(h.calls.delegate, 1);
+  });
+});
+
+test("revocation during the save notification stops the first fixed call", async () => {
+  await withTemporaryHome(async home => {
+    const { h, submit, t, root, rules } = setup(home);
+    h.ctx.ui.select = async (_, choices) => choices.includes(t.moreChoices) ? t.moreChoices : t.similarAllow;
+    h.ctx.ui.notify = () => { rules.revoke("first", "r1", root); };
+    assert.equal(reasonOf(await submit(50)), "grant-revoked");
+    assert.equal(h.calls.delegate, 0);
+  });
 });

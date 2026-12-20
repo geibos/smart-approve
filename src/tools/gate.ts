@@ -169,11 +169,9 @@ export abstract class ToolGate {
     const evidence = aliases.length ? [subject, "", ...aliases].join("\n") : subject;
     const key = this.buildKey(subject, params);
     const scopedKey = writes.length ? JSON.stringify([key, writes.map(write => write.paths)]) : key;
-    const session = sessionIdOf(ctx);
     // Retire stale ranges before starting the current review, so the caller
     // can still choose an ordinary one-shot or exact approval.
     const rangeReady = plain && direct?.workflowRange && this.deps.lifetimes?.workflowReady(ctx);
-    const pending = this.deps.lifetimes?.pending(session);
     const outcome = await this.approval.decide(
       {
         toolName: this.toolName,
@@ -200,8 +198,7 @@ export abstract class ToolGate {
       ctx,
       signal,
     );
-    if (outcome.allowed) return { allowed: true, commit: () =>
-      pending?.aborted || sessionIdOf(ctx) !== session ? cancelledResult() : outcome.commit?.() };
+    if (outcome.allowed) return { allowed: true, commit: outcome.commit };
     return { allowed: false, result: outcome.result };
   }
 

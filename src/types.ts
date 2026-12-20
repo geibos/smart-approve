@@ -25,6 +25,7 @@ export interface ExtensionAPI {
     event: "tool_result",
     handler: (event: ToolResultEvent, ctx: ExtensionCtx) => Promise<void | ToolResultEventPatch>,
   ): void;
+  on(event: "message_start", handler: (event: { message?: { role?: string } }, ctx: ExtensionCtx) => void): void;
   on(
     event: "input" | "session_tree" | "session_compact" | "session_start" | "session_switch" | "session_branch" | "session_clear" | "session_shutdown",
     handler: (event: unknown, ctx: ExtensionCtx) => void | Promise<void>,

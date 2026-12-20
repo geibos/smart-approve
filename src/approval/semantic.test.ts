@@ -1543,3 +1543,21 @@ test("tree navigation and compaction expire ranges even if the original leaf ret
     });
   }
 });
+
+test("only a delivered user message cancels an approval when the SDK omits input", async () => {
+  await withTemporaryHome(async home => {
+    const h = await setup(home);
+    const deliver = (role: string) => h.host.handlers.get("message_start")![0]({ message: { role } }, h.ctx);
+    const command = "ssh ops@node-a.invalid 'docker ps'";
+    for (const role of ["user", "assistant", "toolResult"]) {
+      h.ctx.ui.select = async () => {
+        await deliver(role);
+        return role === "user" ? t.exactSession : t.onceAllow;
+      };
+      const result = await h.run(command);
+      if (role === "user") assert.deepEqual(result.details, { aborted: true });
+    }
+    assert.equal(h.prompts.length, 3);
+    assert.equal(h.host.delegated.length, 2);
+  });
+});

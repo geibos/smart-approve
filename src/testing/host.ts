@@ -77,6 +77,7 @@ export function makeContext(
   const resolvedSessionId = sessionId ?? undefined;
   const context = {
     hasUI,
+    hasPendingMessages: () => false,
     cwd,
     signal: undefined,
     sessionManager: resolvedSessionId === undefined
