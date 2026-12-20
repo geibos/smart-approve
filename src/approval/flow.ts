@@ -18,7 +18,8 @@ import { describeForms } from "./command-form";
 import { DIALOG, inReviewTurn } from "./queue";
 import type { AllowList, GrantSubject } from "./allowlist";
 import { unchangedWrites, type WriteTarget } from "../analysis/write-scope";
-import type { AgentToolResult, ExtensionCtx, RiskAnalysis, SemanticReview } from "../types";
+import type { AgentToolResult, ExtensionCtx, RiskAnalysis } from "../types";
+import type { ChatReview } from "../models/reviewer";
 import { projectRoot, type RuleReview, type SemanticRules } from "./semantic";
 import { reviewSuggestion } from "../runtime/rule-command";
 import { reviewSignal, sessionIdOf, type SessionLifetimes } from "../runtime/session";
@@ -48,7 +49,7 @@ export interface ModelInvokerLike {
     model: string,
     signal?: AbortSignal,
     ctx?: ExtensionCtx,
-    semantic?: SemanticReview,
+    chatReview?: ChatReview,
   ): Promise<RiskAnalysis | null>;
 }
 
@@ -214,11 +215,13 @@ export class ApprovalFlow {
     const review = async (): Promise<ApprovalOutcome> => {
       const early = preflight();
       if (early) return early;
-      const enabled = usesModel(config.llmAnalysis, plan());
+      const start = plan();
+      const enabled = usesModel(config.llmAnalysis, start);
+      const compact = start.kind === "auto" && !start.askOnDeny;
       // Only scope and operation names enter the chat prompt. No stored permissions or IDs.
-      const advice = semantic && {
+      const advice = semantic ? {
         scope: semantic.scope, operations: semantic.operations, suggestWords: !!semantic.form.words && !!ctx.ui.editor,
-      };
+      } : compact ? "compact" : undefined;
       const analysis = enabled ? await this.analyze(request, ctx, owner, signal, advice) : null;
       if (stale()) return this.aborted();
       if (analysis?.activity && request.displaySubject.toLowerCase().includes(analysis.activity)) {
@@ -286,7 +289,7 @@ export class ApprovalFlow {
     ctx: ExtensionCtx,
     owner: object,
     signal?: AbortSignal,
-    semantic?: SemanticReview,
+    chatReview?: ChatReview,
   ): Promise<RiskAnalysis | null> {
     const { config, contextGatherer, modelInvoker, logger, t } = this.deps;
     if (modelInvoker.canAnalyze?.(ctx, config.model) === false) return null;
@@ -308,7 +311,7 @@ export class ApprovalFlow {
         config.model,
         signal,
         ctx,
-        semantic,
+        chatReview,
       );
     } catch (e) {
       logger.log(
