@@ -99,7 +99,7 @@ export class ApprovalCommand {
     if (arg === "" || arg === "auto" || arg === "interactive") {
       const { mode, saved } = this.modeManager.setMode(arg || undefined);
       const active = this.modeManager.enabled(sessionId);
-      ctx.ui.notify?.(active ? this.t.modeSwitched(mode) : this.t.modeWhileOff(mode), active ? "info" : "warning");
+      ctx.ui.notify?.(active ? this.t.modeSwitched(mode, this.configStore.config.reviewAll) : this.t.modeWhileOff(mode), active ? "info" : "warning");
       if (!saved) ctx.ui.notify?.(this.t.saveFailed, "warning");
       const hint = active && mode === "auto" ? this.modelHint(ctx) : undefined;
       if (hint) ctx.ui.notify?.(hint, "warning");

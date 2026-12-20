@@ -366,3 +366,24 @@ test("changing reviewer cancels old approvals and ignores a late session grant",
     assert.ok(isBlocked(await write()));
   });
 });
+
+test("interactive mode notice follows reviewAll and preserves the auto notice", async () => {
+  for (const lang of ["en", "zh"] as const) {
+    const t = getI18n(lang);
+    const unflagged = lang === "en" ? /even when unflagged/ : /未触发静态规则/;
+    assert.match(t.modeSwitched("interactive", true), unflagged);
+    assert.doesNotMatch(t.modeSwitched("interactive", false), unflagged);
+    assert.equal(t.modeSwitched("auto", true), t.modeSwitched("auto", false));
+  }
+  for (const reviewAll of [false, true]) {
+    await withTemporaryHome(async (home) => {
+      fs.writeFileSync(path.join(home, ".omp/agent/smart-approve.json"), JSON.stringify({ reviewAll, mode: "auto" }));
+      const host = makeHost([builtin("bash", { native: "bash" })]);
+      smartApprove(host.api);
+      const ctx = makeContext(host.delegated, host.notices, true);
+      await host.initialize(ctx);
+      await host.commands.get("smart-approve")!.handler("interactive", ctx);
+      assert.equal(host.notices.at(-1), getI18n(detectLang()).modeSwitched("interactive", reviewAll));
+    });
+  }
+});

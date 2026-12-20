@@ -50,7 +50,7 @@ export interface I18nLang {
   systemSensitivePathBehavior: string;
   reviewAllLabel: string;
   reviewAllTitle: string;
-  modeSwitched: (mode: string) => string;
+  modeSwitched: (mode: string, reviewAll: boolean) => string;
   enabledSwitched: (enabled: boolean, saved?: boolean) => string;
   modeWhileOff: (mode: string) => string;
   disableTitle: string;
@@ -206,7 +206,11 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathBehavior: "请求写入系统敏感文件或设备",
     reviewAllLabel: "未检测到静态风险行为",
     reviewAllTitle: "审查操作",
-    modeSwitched: (mode) => `[smart-approve] 已切换到 ${mode === "auto" ? "auto 模式（模型有效判断按风险阈值自动裁决；无有效判断或高风险操作时人工确认）" : "interactive 模式（危险操作弹窗确认）"}`,
+    modeSwitched: (mode, reviewAll) => `[smart-approve] 已切换到 ${mode === "auto"
+      ? "auto 模式（模型有效判断按风险阈值自动裁决；无有效判断或高风险操作时人工确认）"
+      : reviewAll
+        ? "interactive 模式（未获授权的 Bash、Eval 和已跟踪的进程输入即使未触发静态规则，也会弹窗确认）"
+        : "interactive 模式（危险操作弹窗确认）"}`,
     enabledSwitched: (enabled, saved) => `[smart-approve] ${saved ? "当前会话及以后新建的会话" : "仅当前会话"}${enabled ? "已启用审批" : "已关闭审批，所有操作均跳过审查"}`,
     modeWhileOff: (mode) => `[smart-approve] 已切换至 ${mode} 模式，审批仍处于关闭状态。使用 /smart-approve on 恢复审批。`,
     disableTitle: "将关闭审批设为默认？",
@@ -357,7 +361,11 @@ const I18N: Record<Lang, I18nLang> = {
     systemSensitivePathBehavior: "Requests a write to a system-sensitive file or device",
     reviewAllLabel: "No static risk behavior detected",
     reviewAllTitle: "Review operation",
-    modeSwitched: (mode) => `[smart-approve] Switched to ${mode === "auto" ? "auto mode (valid model verdicts decide by threshold; manual confirmation when no verdict is available or the operation is critical)" : "interactive mode (dialogs for dangerous ops)"}`,
+    modeSwitched: (mode, reviewAll) => `[smart-approve] Switched to ${mode === "auto"
+      ? "auto mode (valid model verdicts decide by threshold; manual confirmation when no verdict is available or the operation is critical)"
+      : reviewAll
+        ? "interactive mode (prompts for Bash, Eval and tracked process input even when unflagged, unless already approved)"
+        : "interactive mode (dialogs for dangerous ops)"}`,
     enabledSwitched: (enabled, saved) => `[smart-approve] ${enabled ? "Review enabled" : "All review disabled"} for ${saved ? "this session and future sessions" : "this session only"}.`,
     modeWhileOff: (mode) => `[smart-approve] Switched to ${mode}. Review is still off. Use /smart-approve on to resume.`,
     disableTitle: "Disable review by default?",
