@@ -1,6 +1,6 @@
 # smart-approve
 
-Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. Routine calls pass through without a prompt. Interactive mode asks you to decide unless a confirmed grant applies. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
+Smart Approve reviews risky tool calls in **oh-my-pi (OMP)** and **Pi**. By default, routine calls pass through without a prompt. Interactive mode asks you to decide unless a confirmed grant applies. Auto mode can use a model verdict for ordinary flagged operations. Critical operations require human approval.
 
 ## Quick start
 
@@ -369,7 +369,9 @@ Config lives at `~/.omp/agent/smart-approve.json` (or `~/.pi/agent/smart-approve
 }
 ```
 
-Set `reviewAll: true` to force every covered call with a subject through the review flow, including calls static analysis does not flag. To have the model decide them, combine it with `"mode": "auto"` and `"llmAnalysis": true`; in interactive mode the model gives advice before your dialog. Set `rememberDecisions: false` if remembered approvals should not skip the model.
+With `reviewAll: true`, even unflagged Bash commands, Eval cells and tracked `proc://` input enter review. Existing grants and confirmed scopes can still skip review. Set `rememberDecisions: false` to disable that reuse. Direct file tools keep their own [protected-path rules](#4-protected-paths-and-eval-file-writes).
+
+**Privacy and cost.** When model analysis runs, the configured reviewer may receive routine commands, code, tracked process input and conversation excerpts. Even a simple command can contain a secret. `shareProtectedContent: false` does not redact these inputs. More requests can increase token usage, cost and latency. Use `/smart-approve analysis off` to keep manual review without sending requests to the reviewer.
 
 Omit `protectedPaths` to keep the [built-in protections](#4-protected-paths-and-eval-file-writes). A valid array replaces the entire list. An empty list turns off configurable matches, while system-sensitive writes still require confirmation.
 
